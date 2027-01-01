@@ -36,4 +36,9 @@ Design rules:
 - Only `main` in an example or a program provides real effect handlers. Library code declares `needs` and `fails`.
 - A trap ends the process. Supervision covers declared errors only.
 
+The TLA+ model in `specs/` covers the mailbox, ask and Reply, and supervision.
+The CI job `model` runs TLC on each spec.
+Each seeded bug in `specs/mutations.txt` must make TLC fail.
+A change to the mailbox, Reply or supervision rules changes the model first.
+
 See [PRD.md](PRD.md), [contracts.md](contracts.md) and [adr/0001-core-runtime.md](adr/0001-core-runtime.md).

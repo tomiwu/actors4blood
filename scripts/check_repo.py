@@ -113,11 +113,10 @@ def check_text(path, text):
 
 REQUIRED_DOCS = ["README.md", "LICENSE", "GLOSSARY.md", "CLAUDE.md", "docs/PRD.md", "docs/overview.md", "docs/CODING_STANDARDS.md"]
 CI_PATH = ".github/workflows/ci.yml"
-JOBS = ["check", "lint", "test", "build", "crap", "bench", "consumers"]
+JOBS = ["check", "lint", "test", "build", "crap", "bench", "consumers", "model"]
 WORKFLOW_LINES = ["permissions:\n  contents: read\n", "  workflow_dispatch:\n", "  pull_request:\n"]
-JOB_STEPS = [
-    "    runs-on: ubuntu-24.04\n",
-    "uses: actions/checkout@v7",
+JOB_STEPS = ["    runs-on: ubuntu-24.04\n", "uses: actions/checkout@v7"]
+BLOOD_STEPS = [
     "uses: ./.github/actions/setup-blood\n",
     "run: sudo apt-get update && sudo apt-get install -y clang lld",
     "run: bash scripts/require-clang.sh",
@@ -130,7 +129,9 @@ JOB_COMMANDS = {
     "crap": ["scripts/verify-crap-tools.sh", "scripts/crap.sh"],
     "bench": ["scripts/bench.sh"],
     "consumers": ["scripts/consumers.sh"],
+    "model": ["scripts/install-model-tools.sh", "scripts/model.sh"],
 }
+NO_BLOOD_JOBS = {"model"}
 FORBIDDEN_WORKFLOW = [
     (r"continue-on-error:\s*true", "continue-on-error is not allowed"),
     (r"hashFiles\(", "steps that depend on a file are not allowed"),
@@ -157,9 +158,38 @@ def check_workflow(text):
     errors += [f"{CI_PATH}: {message}" for pattern, message in FORBIDDEN_WORKFLOW if re.search(pattern, text, re.I | re.M)]
     for job in job_names(text):
         body = job_text(text, job)
-        errors += [f"{CI_PATH}: job {job} must have {step.strip()!r}" for step in JOB_STEPS if step not in body]
+        steps = JOB_STEPS + ([] if job in NO_BLOOD_JOBS else BLOOD_STEPS)
+        errors += [f"{CI_PATH}: job {job} must have {step.strip()!r}" for step in steps if step not in body]
         errors += [f"{CI_PATH}: job {job} must run {cmd!r}" for cmd in JOB_COMMANDS.get(job, []) if cmd not in body]
     return errors
+
+
+SPEC_MODULES = ["Mailbox", "AskReply", "Supervision"]
+SPEC_FILE = re.compile(r"specs/(\w+)\.tla")
+CFG_FILE = re.compile(r"specs/(\w+)(?:\.\w+)?\.cfg")
+
+
+def check_specs(texts):
+    """Each spec has a cfg and a seeded bug that TLC must reject. Deadlock checking stays on."""
+    specs = {m.group(1) for f in texts if (m := SPEC_FILE.fullmatch(f))}
+    cfgs = {f: m.group(1) for f in texts if (m := CFG_FILE.fullmatch(f))}
+    lines = [line for line in texts.get("specs/mutations.txt", "").splitlines() if line.strip() and not line.startswith("#")]
+    bugs = [line.split(" :: ") for line in lines]
+    rules = [f"specs/{m}.tla: is missing" for m in SPEC_MODULES if m not in specs]
+    rules += [f"specs/{m}.tla: has no cfg" for m in sorted(specs - set(cfgs.values()))]
+    rules += [f"{f}: has no spec" for f, m in cfgs.items() if m not in specs]
+    rules += [f"{f}: deadlock checking must stay on" for f in cfgs if re.search(r"CHECK_DEADLOCK\s+FALSE", texts[f])]
+    cfg_names = {Path(f).name for f in cfgs}
+    rules += [f"specs/mutations.txt: bad line {line!r}" for line, bug in zip(lines, bugs)
+              if len(bug) != 4 or bug[1] not in cfg_names]
+    rules += [f"specs/{m}.tla: has no seeded bug in specs/mutations.txt"
+              for m in sorted(specs) if m not in {bug[0] for bug in bugs}]
+    return rules
+
+
+def check_readme(text):
+    """README must name every CI job, so a new job is not left out of the public check list."""
+    return [f"README.md: missing job `{job}`" for job in JOBS if f"`{job}`" not in text]
 
 
 PROTECT_CONTEXTS = re.compile(r'"contexts":\s*\[(.*?)\]', re.S)
@@ -244,8 +274,10 @@ def main():
     if "workspace.blood" in texts:
         errors += check_members(texts["workspace.blood"], {d.rstrip("/") + "/package.blood": t for d, t in manifests.items()})
     errors += [f"{f}: is missing" for f in REQUIRED_DOCS if not texts.get(f, "").strip()]
+    errors += check_readme(texts.get("README.md", ""))
     errors += check_version_pins(texts)
     errors += check_contracts.check(texts)
+    errors += check_specs(texts)
     needed = [CI_PATH, "scripts/protect-main.sh", ".sandcastle/main.mts", "scripts/precommit.sh"]
     errors += [f"{f}: is missing" for f in needed if f not in texts]
     if all(f in texts for f in needed):

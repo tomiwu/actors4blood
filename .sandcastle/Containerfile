@@ -40,6 +40,11 @@ RUN set -eu; \
 COPY scripts/install-bloodwork.sh /tmp/install-bloodwork.sh
 RUN bash /tmp/install-bloodwork.sh /usr/local/bin && rm /tmp/install-bloodwork.sh && rm -rf /root/.cache
 
+# Java and TLA+ tools for the model job. The script verifies the SHA-256 value of each download.
+COPY scripts/install-model-tools.sh /tmp/install-model-tools.sh
+RUN bash /tmp/install-model-tools.sh /opt/model-tools && rm /tmp/install-model-tools.sh
+ENV MODEL_TOOLS=/opt/model-tools
+
 ARG AGENT_UID=1000
 ARG AGENT_GID=1000
 RUN groupmod -o -g $AGENT_GID node && usermod -o -u $AGENT_UID -g $AGENT_GID -d /home/agent -m -l agent node \
@@ -47,7 +52,7 @@ RUN groupmod -o -g $AGENT_GID node && usermod -o -u $AGENT_UID -g $AGENT_GID -d 
 USER ${AGENT_UID}:${AGENT_GID}
 WORKDIR /home/agent
 ENV HOME=/home/agent
-ENV PATH=/home/agent/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ENV PATH=/opt/model-tools/bin:/home/agent/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 # Cursor CLI (local fallback when Claude reaches a limit). Never Cursor cloud agents.
 RUN curl -fsSL https://cursor.com/install | bash && /home/agent/.local/bin/agent --version

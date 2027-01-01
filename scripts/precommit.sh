@@ -42,4 +42,10 @@ scripts/bench.sh
 step "consumers"
 scripts/consumers.sh
 
+step "model"
+export MODEL_TOOLS="${MODEL_TOOLS:-$tools/model}"
+[ -f "$MODEL_TOOLS/tla2tools.jar" ] || bash scripts/install-model-tools.sh "$MODEL_TOOLS"
+export PATH="$MODEL_TOOLS/bin:$PATH"
+bash scripts/model.sh
+
 printf '\nprecommit: all checks passed\n'
