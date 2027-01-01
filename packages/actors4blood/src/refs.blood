@@ -9,12 +9,9 @@ pub enum AskFailure<M> { NotSent { msg: M, reason: RejectReason }, Unanswered { 
 
 pub fn Ref.id<M>(r: Ref<M>) -> ActorId { r.id }
 
-pub fn Ref.tell<M: ?Discard + std.Portable>(r: Ref<M>, move msg: M) -> Result<(), Rejected<M>> {
+pub fn Ref.tell<M: ?Discard + std.Portable>(r: Ref<M>, move msg: M, timeout_ms: u64) -> Result<(), Rejected<M>> {
     let .Some(mail) = share_mail<M>(r.order.mail) else { return .Err(Rejected { msg, reason: .Stopped }) }
-    let sent = match move mail.mailbox.send(move msg) {
-        .Ok(_) => notify(mail, r.order),
-        .Err(e) => .Err(rejected(move e)),
-    }
+    let sent = deliver(mail, r.order, move msg, timeout_ms)
     drop_mail(move mail)
     sent
 }
@@ -24,7 +21,7 @@ pub fn Ref.try_tell<M: ?Discard + std.Portable>(r: Ref<M>, move msg: M) -> Resul
         match move lease_mail<M>(r.order.mail) {
             .Claimed(held) => {
                 let (lease, open) = move held
-                let sent = deliver(open, r.order, move msg)
+                let sent = deliver(open, r.order, move msg, 0)
                 std.hot.box_restore(move lease, move open)
                 return sent
             },

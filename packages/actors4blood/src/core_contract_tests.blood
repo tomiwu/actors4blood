@@ -32,6 +32,25 @@ priv fn lost() -> ActorSpec<u64, u64> { ActorSpec { context: "lost", ..spec() } 
 
 priv fn empty() -> ActorSpec<u64, u64> { ActorSpec { capacity: 0, ..spec() } }
 
+priv fn small() -> ActorSpec<u64, u64> { ActorSpec { capacity: 3, ..spec() } }
+
+priv fn fill_up(r: Ref<u64>) -> (u64, RejectReason) {
+    let sent: u64 = 0
+    while true {
+        if Ref.try_tell(r, sent) is .Err(refusal) { return (sent, refusal.reason) }
+        sent = sent + 1
+    }
+    (sent, .Gone)
+}
+
+priv fn sent_until_full(make: () -> ActorSpec<u64, u64>) -> Option<(u64, RejectReason)>
+    needs { std.tasks.Tasks, EventSink } fails { SystemError } {
+    let (filled, _) = System.run(SystemConfig.standard(1, 1), cast) { mut sys =>
+        (try System.spawn(mut sys, make())).ok().map({ move r => fill_up(r) })
+    }?
+    filled
+}
+
 priv fn target() -> Ref<u64> { Ref { id: ActorId { value: 1 }, order: Order { role: 0, seat: 0, mail: 0 } } }
 
 priv fn record(seq: u64) -> EventRecord { EventRecord { seq, event: .Handled { actor: ActorId { value: 1 } } } }
@@ -152,7 +171,7 @@ test "contract SYS-4: a ref of a stopped system rejects with Stopped" {
         let (kept, _) = on_desk { r => r }?
         let .Some(r) = kept else { assert false; return }
         assert try_note(r, 1, log) == .Some(.Stopped)
-        assert note_waiting(r, 2, log) == .Some(.Stopped)
+        assert note_waiting(r, 2, log, PATIENT_MS) == .Some(.Stopped)
         assert ask_total(r, log, 5000) == .NotSent { reason: .Stopped }
     }
     assert logged(log) == [1 + DEAD, 2 + DEAD]
@@ -172,7 +191,7 @@ test "contract ACT-2: a handler sees the messages of its mailbox one at a time i
     defer std.sync.Sink.release(move keep)
     provide { std.tasks.PoolTasks, EventSink.Discard } {
         let (total, _) = on_desk { r =>
-            for value in 1..=20u64 { let _ = note_waiting(r, value, log) }
+            for value in 1..=20u64 { let _ = note_waiting(r, value, log, PATIENT_MS) }
             total_after_all(r, log)
         }?
         assert total == .Some(.Value { value: 210 })
@@ -212,8 +231,12 @@ test "contract REF-2: every spawned actor gets its own id" {
     }
 }
 
-test "contract MBX-1: the default mailbox capacity is 256" {
+test "contract MBX-1: a mailbox holds 256 messages by default, and a spec can set another capacity" {
     assert DEFAULT_MAILBOX_CAPACITY == 256
+    provide { std.tasks.Tasks.Deterministic, EventSink.Discard } {
+        assert sent_until_full(spec)? == .Some((256, .Full))
+        assert sent_until_full(small)? == .Some((3, .Full))
+    }
 }
 
 test "contract MBX-2: a capacity of zero is refused at spawn" {
@@ -246,14 +269,19 @@ test "contract MBX-4: try_tell on a full mailbox returns the message with reason
     assert logged(log) == [3 + DEAD, 1, 2]
 }
 
-test "contract MBX-5: tell on a full mailbox waits for space and returns the message when the actor stops" {
+test "contract MBX-5: tell on a full mailbox waits for space and returns the message after the timeout or when the actor stops" {
     let log = std.sync.Channel.new<u64>(0)
     defer std.sync.Channel.release(move log)
     let keep = log.sink()
     defer std.sync.Sink.release(move keep)
+    provide { std.tasks.Tasks.Deterministic, EventSink.Discard } {
+        let (answers, _) = on_desk { r => [note_waiting(r, value, log, 1) for value in 1..=3u64] }?
+        assert answers == .Some([.None, .None, .Some(.Full)])
+        assert logged(log) == [3 + DEAD, 1, 2]
+    }
     provide { std.tasks.PoolTasks, EventSink.Discard } {
         let (waited, _) = on_desk { r =>
-            (pause_and_note(r, log) && try_note(r, 2, log) is .None && note_waiting(r, 3, log) is .None, total_after_all(r, log))
+            (pause_and_note(r, log) && try_note(r, 2, log) is .None && note_waiting(r, 3, log, PATIENT_MS) is .None, total_after_all(r, log))
         }?
         assert waited == .Some((true, .Value { value: 6 }))
         assert logged(log) == [1, 2, 3]

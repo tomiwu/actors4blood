@@ -32,6 +32,10 @@ Resume(m) == /\ m \in waiting /\ waiting' = waiting \ {m}
                 \/ status = "Stopped" /\ rejected' = rejected \cup {m} /\ UNCHANGED <<mailbox, accepted>>
              /\ UNCHANGED <<unsent, handled, dead, status>>
 
+\* The timeout of a waiting tell. It can end the wait at any time, also when there is space.
+GiveUp(m) == /\ m \in waiting /\ waiting' = waiting \ {m} /\ rejected' = rejected \cup {m}
+             /\ UNCHANGED <<mailbox, unsent, accepted, handled, dead, status>>
+
 Handle == /\ status = "Running" /\ mailbox /= <<>>
           /\ handled' = Append(handled, Head(mailbox)) /\ mailbox' = Tail(mailbox)
           /\ UNCHANGED <<unsent, waiting, accepted, dead, rejected, status>>
@@ -42,10 +46,10 @@ Stop == /\ status = "Running" /\ status' = "Stopped"
 
 Done == /\ unsent = {} /\ waiting = {} /\ mailbox = <<>> /\ UNCHANGED vars
 
-Next == \/ \E m \in Msgs : TryTell(m) \/ Tell(m) \/ Resume(m)
+Next == \/ \E m \in Msgs : TryTell(m) \/ Tell(m) \/ Resume(m) \/ GiveUp(m)
         \/ Handle \/ Stop \/ Done
 
-Spec == Init /\ [][Next]_vars /\ WF_vars(Handle) /\ \A m \in Msgs : SF_vars(Resume(m))
+Spec == Init /\ [][Next]_vars /\ WF_vars(Handle) /\ \A m \in Msgs : WF_vars(GiveUp(m))
 
 TypeOK == /\ mailbox \in Seq(Msgs) /\ accepted \in Seq(Msgs) /\ handled \in Seq(Msgs) /\ dead \in Seq(Msgs)
           /\ unsent \subseteq Msgs /\ waiting \subseteq Msgs /\ rejected \subseteq Msgs

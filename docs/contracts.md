@@ -129,11 +129,11 @@ pub struct Rejected<M> { msg: M, reason: RejectReason }
 | `RejectReason` | Why a value did not go in. `Full`: no space. `Stopped`: the actor has stopped. `Gone`: the asker no longer waits. | None. | Copy. |
 | `Rejected<M>` | A value that was not delivered, with the reason. | The value is the same value that the caller gave. | Returns the ownership of `msg` to the caller. |
 
-- **MBX-1** The default capacity is 256.
+- **MBX-1** The default capacity is 256. `ActorSpec.capacity` sets another capacity for one actor. A mailbox holds at most `capacity` messages.
 - **MBX-2** `System.spawn` refuses a spec with `capacity` 0: `InvalidConfig { fault: ZeroCapacity }`.
 - **MBX-3** Messages of one sender to one actor are handled in send order.
 - **MBX-4** `try_tell` on a full mailbox does not wait. It returns `Err(Rejected { msg, reason: Full })` with the same message. It emits `Event.Rejected`.
-- **MBX-5** `tell` on a full mailbox waits until there is space. It returns `Err(Rejected { msg, reason: Stopped })` when the actor stops before it has space. Do not call `tell` in a handler, because the wait blocks the worker.
+- **MBX-5** `tell` on a full mailbox waits for space, but not longer than `timeout_ms`. After the timeout it returns `Err(Rejected { msg, reason: Full })` with the same message. It returns `Err(Rejected { msg, reason: Stopped })` when the actor stops before it has space. Do not call `tell` in a handler, because the wait blocks the worker.
 - **MBX-6** A message that a send accepted is handled exactly once, or passed to `dead_letter` exactly once. No message is lost silently.
 
 ### 3.5 Refs and replies (`refs.blood`)
@@ -147,7 +147,7 @@ pub enum AskFailure<M> { NotSent { msg: M, reason: RejectReason }, Unanswered { 
 
 pub fn Ref.id<M>(r: Ref<M>) -> ActorId
 
-pub fn Ref.tell<M: ?Discard + std.Portable>(r: Ref<M>, move msg: M) -> Result<(), Rejected<M>>
+pub fn Ref.tell<M: ?Discard + std.Portable>(r: Ref<M>, move msg: M, timeout_ms: u64) -> Result<(), Rejected<M>>
 
 pub fn Ref.try_tell<M: ?Discard + std.Portable>(r: Ref<M>, move msg: M) -> Result<(), Rejected<M>>
 
@@ -166,7 +166,7 @@ pub fn Reply.cancel<R: std.Portable>(move r: Reply<R>) -> ()
 | `Reply<R>` | The one answer of an ask. | Ends with `Reply.send` or `Reply.cancel`, exactly once. | Linear. |
 | `AskFailure<M>` | Why an ask has no value. `NotSent`: the message did not go in. `Unanswered`: it went in and no answer came. | `NotSent` returns the message, with its `Reply` inside. The caller must end that `Reply` with `Reply.cancel`. | Moves the message back. |
 | `Ref.id` | Gives the actor id. | None. | Borrows the ref. |
-| `Ref.tell` | Sends a message and waits for space. | `Ok(())`: the mailbox holds the message. `Err`: the message comes back. With `Tasks.Deterministic`, do not call `tell` on a full mailbox in `body`: no actor makes space. | Moves `msg`. |
+| `Ref.tell` | Sends a message and waits for space. | `timeout_ms` is the longest wait for space. With 0 it does not wait. `Ok(())`: the mailbox holds the message. `Err`: the message comes back. With `Tasks.Deterministic`, `tell` on a full mailbox in `body` ends with `Full` after the timeout, because no actor makes space. | Moves `msg`. |
 | `Ref.try_tell` | Sends a message and never waits. | As `tell`, with `Full` when there is no space. | Moves `msg`. |
 | `Ref.ask` | Sends a message that holds a `Reply` and waits for the answer. | `make` gets the `Reply` and returns the message. `timeout_ms` is the wait for the answer. The send never waits for space. Do not call `ask` in a handler, because the wait blocks the worker. With `Tasks.Deterministic`, `ask` in `body` ends with `Timeout`, because the messages are handled after `body`. | Moves the message and the reply. The answer `R` moves to the caller. |
 | `Reply.send` | Gives the answer. | `Ok(())`: the asker has the value. `Err`: the asker has stopped waiting, and the value comes back with `Gone`. | Moves the reply and the value. |

@@ -1,0 +1,56 @@
+namespace actors4blood
+
+priv fn mail_for(m: Mailbox<u64>) -> Mail<u64> {
+    let inbox = std.sync.Channel.new<Order>(0)
+    defer std.sync.Channel.release(move inbox)
+    mail_to(m, inbox.sink())
+}
+
+priv fn offer(mail: Mail<u64>, msg: u64, timeout_ms: u64) -> Option<RejectReason> {
+    deliver(mail, Order { role: 0, seat: 0, mail: 0 }, msg, timeout_ms).err().map({ move r => r.reason })
+}
+
+priv fn wait_in(r: Ref<u64>, ready: std.sync.Latch) -> Option<RejectReason> {
+    ready.count_down()
+    Ref.tell(r, 2, PATIENT_MS).err().map({ move e => e.reason })
+}
+
+test "a closed mailbox wakes every waiting sender and keeps its messages" {
+    let mailbox = new_mailbox<u64>(1)
+    let .Some(mail) = open_mail(mail_for(mailbox)) else { assert false; return }
+    let r: Ref<u64> = Ref { id: ActorId { value: 1 }, order: Order { role: 0, seat: 0, mail } }
+    let ready = std.sync.Latch.new(2)
+    assert Ref.try_tell(r, 1).is_ok()
+    provide { std.tasks.PoolTasks } {
+        scope {
+            let first = fork { wait_in(r, ready) }
+            let second = fork { wait_in(r, ready) }
+            ready.wait()
+            let _ = std.sync.Latch.new(1).wait_timeout(std.time.millis(20))
+            close_mail<u64>(mail)
+            assert std.tasks.Task.join_ok(move first) == .Some(.Stopped)
+            assert std.tasks.Task.join_ok(move second) == .Some(.Stopped)
+        }
+    }
+    assert take_all(move mailbox) == [1]
+}
+
+test "a taken message frees one place" {
+    let mailbox = new_mailbox<u64>(1)
+    let mail = mail_for(mailbox)
+    defer drop_mail(move mail)
+    assert [offer(mail, value, 0) for value in 1..=2u64] == [.None, .Some(.Full)]
+    assert take_next(mailbox) == .Some(1)
+    assert take_next(mailbox) is .None
+    assert [offer(mail, value, 0) for value in 3..=4u64] == [.None, .Some(.Full)]
+    assert take_all(move mailbox) == [3]
+}
+
+test "a mailbox with the largest capacity closes" {
+    let mailbox = new_mailbox<u64>(std.u64.MAX)
+    let mail = mail_for(mailbox)
+    release_mail(copy_mail(mail))
+    assert offer(mail, 1, 0) == .Some(.Stopped)
+    drop_mail(move mail)
+    assert take_all(move mailbox).is_empty()
+}

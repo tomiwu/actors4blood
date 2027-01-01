@@ -7,20 +7,55 @@ pub enum RejectReason { Full, Stopped, Gone }
 
 pub struct Rejected<M> { msg: M, reason: RejectReason }
 
-priv linear struct Mail<M> { mailbox: std.sync.Sink<M>, inbox: std.sync.Sink<Order> }
+priv linear struct Mailbox<M> { queue: std.sync.Channel<M>, room: std.sync.Shared<std.sync.Semaphore> }
+
+priv linear struct Mail<M> { mailbox: std.sync.Sink<M>, room: std.sync.Shared<std.sync.Semaphore>, inbox: std.sync.Sink<Order> }
+
+priv fn new_mailbox<M: ?Discard + std.Portable>(capacity: u64) -> Mailbox<M> {
+    Mailbox { queue: std.sync.Channel.new<M>(capacity), room: std.sync.Shared.new(std.sync.Semaphore.new(capacity)) }
+}
+
+priv fn mail_to<M: ?Discard + std.Portable>(m: Mailbox<M>, move inbox: std.sync.Sink<Order>) -> Mail<M> {
+    Mail { mailbox: m.queue.sink(), room: m.room.share(), inbox }
+}
+
+priv fn copy_mail<M: ?Discard + std.Portable>(m: Mail<M>) -> Mail<M> {
+    Mail { mailbox: m.mailbox.share(), room: m.room.share(), inbox: m.inbox.share() }
+}
+
+priv fn free_place(room: std.sync.Shared<std.sync.Semaphore>) -> () { std.sync.Shared.with(room, { r => r.release(1) }) }
+
+priv fn take_next<M: ?Discard + std.Portable>(m: Mailbox<M>) -> Option<M> {
+    match move m.queue.try_recv() {
+        .Ok(msg) => {
+            free_place(m.room)
+            .Some(msg)
+        },
+        .Err(_) => .None,
+    }
+}
+
+priv fn take_all<M: ?Discard + std.Portable>(move m: Mailbox<M>) -> Vec<M> {
+    let Mailbox { queue, room } = move m
+    std.sync.Shared.release(move room)
+    std.sync.Channel.into_vec(move queue)
+}
 
 priv fn lease_mail<M: ?Discard + std.Portable>(mail: u64) -> std.hot.BoxClaim<(std.hot.BoxLease<Mail<M>>, Mail<M>)> {
     std.hot.try_box_lease<Mail<M>>(mail, std.hot.box_key<Mail<M>>())
 }
 
 priv fn drop_mail<M: ?Discard + std.Portable>(move m: Mail<M>) -> () {
-    let Mail { mailbox, inbox } = move m
+    let Mail { mailbox, room, inbox } = move m
     std.sync.Sink.release(move mailbox)
+    std.sync.Shared.release(move room)
     std.sync.Sink.release(move inbox)
 }
 
+// A closed mailbox wakes one waiting sender. Each refused sender frees its place again and so wakes the next one.
 priv fn release_mail<M: ?Discard + std.Portable>(move m: Mail<M>) -> () {
     std.sync.Sink.close(m.mailbox)
+    std.sync.Shared.with(m.room, { r => if r.available_permits() == 0 { r.release(1) } })
     drop_mail(move m)
 }
 
@@ -60,7 +95,7 @@ priv fn share_mail<M: ?Discard + std.Portable>(mail: u64) -> Option<Mail<M>> {
         match move lease_mail<M>(mail) {
             .Claimed(held) => {
                 let (lease, open) = move held
-                let copy = Mail { mailbox: open.mailbox.share(), inbox: open.inbox.share() }
+                let copy = copy_mail(open)
                 std.hot.box_restore(move lease, move open)
                 return .Some(copy)
             },
@@ -76,9 +111,14 @@ priv fn notify<M: ?Discard + std.Portable>(m: Mail<M>, order: Order) -> Result<(
     .Ok(())
 }
 
-priv fn deliver<M: ?Discard + std.Portable>(m: Mail<M>, order: Order, move msg: M) -> Result<(), Rejected<M>> {
+priv fn deliver<M: ?Discard + std.Portable>(m: Mail<M>, order: Order, move msg: M, timeout_ms: u64) -> Result<(), Rejected<M>> {
+    let wait = std.time.nanos(timeout_ns(timeout_ms))
+    if !std.sync.Shared.with(m.room, { r => r.acquire_timeout(1, wait) }) { return .Err(Rejected { msg, reason: .Full }) }
     match move m.mailbox.try_send(move msg) {
         .Ok(_) => notify(m, order),
-        .Err(e) => .Err(rejected(move e)),
+        .Err(e) => {
+            free_place(m.room)
+            .Err(rejected(move e))
+        },
     }
 }

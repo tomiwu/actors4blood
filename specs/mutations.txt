@@ -4,7 +4,8 @@ Mailbox :: Mailbox.cfg :: s/Len\(mailbox\) < Capacity/Len(mailbox) <= Capacity/ 
 Mailbox :: Mailbox.cfg :: s/~HasSpace \/\\ rejected' = rejected \\cup \{m\} \/\\ UNCHANGED <<mailbox, accepted>>/~HasSpace \/\\ UNCHANGED <<mailbox, accepted, rejected>>/ :: Invariant NoLossNoDuplicate is violated
 Mailbox :: Mailbox.cfg :: s/\/\\ dead' = dead \\o mailbox/\/\\ dead' = dead/ :: Invariant FifoOrder is violated
 Mailbox :: Mailbox.cfg :: s/ \/\\ WF_vars\(Handle\)// :: Temporal propert(y|ies) .*AcceptedIsHandled
-Mailbox :: Mailbox.cfg :: s/ \/\\ \\A m \\in Msgs : SF_vars\(Resume\(m\)\)// :: Temporal propert(y|ies) .*TellEndsWaiting
+Mailbox :: Mailbox.cfg :: s/ \/\\ \\A m \\in Msgs : WF_vars\(GiveUp\(m\)\)// :: Temporal propert(y|ies) .*TellEndsWaiting
+Mailbox :: Mailbox.cfg :: s/(\{m\} \/\\ rejected' = rejected) \\cup \{m\}$/\1/ :: Invariant NoLossNoDuplicate is violated
 Mailbox :: Mailbox.cfg :: s/\\\/ Handle \\\/ Stop \\\/ Done/\\\/ Handle \\\/ Stop/ :: Deadlock reached
 AskReply :: AskReply.cfg :: s/Len\(mailbox\) < Capacity/Len(mailbox) <= Capacity/ :: Invariant BoundedMailbox is violated
 AskReply :: AskReply.cfg :: s/THEN "Cancelled" ELSE rep\[a\]/THEN rep[a] ELSE rep[a]/ :: Invariant ReplyEndsOnce is violated
