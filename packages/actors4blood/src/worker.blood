@@ -20,24 +20,26 @@ priv fn sinks_of(inboxes: Vec<std.sync.Channel<Activation>>) -> Vec<std.sync.Sin
     sinks
 }
 
-priv fn work(inbox: std.sync.Channel<Activation>, roster: Roster) -> () {
+priv fn work(inbox: std.sync.Channel<Activation>, events: std.sync.Channel<Event>, seq: std.sync.Shared<std.sync.Mutex<u64>>, roster: Roster) -> () needs { EventSink } {
     while true {
         let next = try inbox.recv()
         let .Ok(a) = next else { return }
         if inbox.is_closed() && a.phase is .Handle { continue }
         let _ = dispatch(roster, a)
+        flush(events, seq)
     }
 }
 
-priv fn work_ready(inbox: std.sync.Channel<Activation>, roster: Roster) -> u64 {
+priv fn work_ready(inbox: std.sync.Channel<Activation>, events: std.sync.Channel<Event>, seq: std.sync.Shared<std.sync.Mutex<u64>>, roster: Roster) -> u64 needs { EventSink } {
     let handled: u64 = 0
     while inbox.try_recv() is .Ok(a) {
         let _ = dispatch(roster, a)
+        flush(events, seq)
         handled = handled + 1
     }
     handled
 }
 
-priv fn run_until_quiet(inboxes: Vec<std.sync.Channel<Activation>>, roster: Roster) -> () {
-    while inboxes.fold(0u64, { handled, inbox => handled + work_ready(inbox, roster) }) > 0 { }
+priv fn run_until_quiet(inboxes: Vec<std.sync.Channel<Activation>>, events: std.sync.Channel<Event>, seq: std.sync.Shared<std.sync.Mutex<u64>>, roster: Roster) -> () needs { EventSink } {
+    while inboxes.fold(0u64, { handled, inbox => handled + work_ready(inbox, events, seq, roster) }) > 0 { }
 }

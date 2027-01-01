@@ -51,18 +51,9 @@ priv fn sent_until_full(make: () -> ActorSpec<u64, u64>) -> Option<(u64, RejectR
     filled
 }
 
-priv fn target() -> Ref<u64> { Ref { id: ActorId { value: 1 }, order: Order { role: 0, seat: 0, mail: 0 } } }
+priv fn target() -> Ref<u64> { Ref { id: ActorId { value: 1 }, order: Order { role: 0, seat: 0, mail: 0, actor: ActorId { value: 1 } } } }
 
 priv fn record(seq: u64) -> EventRecord { EventRecord { seq, event: .Handled { actor: ActorId { value: 1 } } } }
-
-layer EventSink.Silent: EventSink {
-    fn record(record: EventRecord) { assert false }
-}
-
-priv fn events_are_pending() -> bool needs { std.tasks.Tasks, EventSink } fails { SystemError } {
-    let (_, report, _) = play(escalator, { r, _ => let _ = put(r, Cmd.Boom) })?
-    report.stopped == 0
-}
 
 priv fn ended(end: (move Reply<u64>) -> ()) -> Result<u64, std.sync.TryRecvError> {
     let answers = std.sync.Channel.new<u64>(1)
@@ -615,12 +606,20 @@ test "contract CHK-6: release gives up the buffer when a part is lost" {
     assert Chunked.release(move c) == ()
 }
 
-test "contract EVT-1: the sequence number of a record increases by one for each event [pending]" {
-    provide { std.tasks.Tasks.Deterministic, EventSink.Silent } { assert events_are_pending()? }
+test "contract EVT-1: the sequence number of a record increases by one for each event" {
+    provide { std.tasks.Tasks.Deterministic, EventSink.Capture } {
+        let records = traced(retrier, { r => let _ = put(r, Cmd.Boom); let _ = put(r, Cmd.Add { value: 1 }) })?
+        assert records.len() == 7
+        assert [r.seq for r in records] == [1, 2, 3, 4, 5, 6, 7]
+    }
 }
 
-test "contract EVT-2: the events of one actor start with Spawned and end with Stopped [pending]" {
-    provide { std.tasks.Tasks.Deterministic, EventSink.Silent } { assert events_are_pending()? }
+test "contract EVT-2: the events of one actor start with Spawned and end with Stopped" {
+    provide { std.tasks.Tasks.Deterministic, EventSink.Capture } {
+        let events = events_of(traced(retrier, { r => let _ = put(r, Cmd.Boom); Ref.stop(r) })?)
+        assert events[0] == spawned("retrier")
+        assert events[events.len() - 1] == .Stopped { actor: one(), reason: .Requested }
+    }
 }
 
 test "contract EVT-3: the default sink discards every record" {

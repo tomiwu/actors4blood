@@ -4,7 +4,7 @@ pub struct SystemConfig { contexts: Vec<ContextSpec> }
 
 pub linear struct System {
     priv inboxes: Vec<std.sync.Sink<Activation>>, priv pools: Vec<Pool>, priv roster: Roster, priv actors: Vec<Order>,
-    priv late: std.sync.Sink<Activation>,
+    priv late: std.sync.Sink<Activation>, priv events: std.sync.Sink<Event>,
 }
 
 @derive(Copy, Eq, Show)
@@ -23,36 +23,44 @@ pub fn System.run<R: ?Discard>(
     if config_fault(config.contexts) is .Some(fault) { fail .InvalidConfig { fault } }
     let inboxes = open_inboxes(total_workers(config.contexts))
     let late = std.sync.Channel.new<Activation>(0)
+    let events = std.sync.Channel.new<Event>(0)
+    let seq = std.sync.Shared.new_mutex(0u64)
     let sys = System {
         inboxes: sinks_of(inboxes), pools: pools_of(config.contexts),
-        roster: roster_of(roster), actors: [], late: late.sink(),
+        roster: roster_of(roster), actors: [], late: late.sink(), events: events.sink(),
     }
-    let result = if forks_run_inline() { run_inline(inboxes, mut sys, body) } else { run_workers(0, inboxes, roster, mut sys, body) }
+    let result = if forks_run_inline() { run_inline(inboxes, events, seq, mut sys, body) } else { run_workers(0, inboxes, events, seq, roster, mut sys, body) }
     deliver_late(late, sys.roster)
     let report = stop(move sys)
+    flush(events, seq)
+    std.sync.Channel.release(move events)
+    std.sync.Shared.release_mutex(move seq)
     std.sync.Channel.release(move late)
     Vec.drain_with(move inboxes) { move inbox => std.sync.Channel.release(move inbox) }
     (result, report)
 }
 
-priv fn run_inline<R: ?Discard>(inboxes: Vec<std.sync.Channel<Activation>>, mut sys: System, body: (mut System) -> R) -> R {
+priv fn run_inline<R: ?Discard>(
+    inboxes: Vec<std.sync.Channel<Activation>>, events: std.sync.Channel<Event>, seq: std.sync.Shared<std.sync.Mutex<u64>>, mut sys: System, body: (mut System) -> R,
+) -> R needs { EventSink } {
     let result = body(mut sys)
-    run_until_quiet(inboxes, sys.roster)
+    run_until_quiet(inboxes, events, seq, sys.roster)
     close(sys)
     result
 }
 
 priv fn run_workers<R: ?Discard>(
-    started: u64, inboxes: Vec<std.sync.Channel<Activation>>, roster: (mut Roster) -> (), mut sys: System, body: (mut System) -> R,
-) -> R needs { std.tasks.Tasks } {
+    started: u64, inboxes: Vec<std.sync.Channel<Activation>>, events: std.sync.Channel<Event>, seq: std.sync.Shared<std.sync.Mutex<u64>>,
+    roster: (mut Roster) -> (), mut sys: System, body: (mut System) -> R,
+) -> R needs { std.tasks.Tasks, EventSink } {
     if started == inboxes.len() {
         let result = body(mut sys)
         close(sys)
         return result
     }
     scope {
-        let worker = fork { work(inboxes[started], roster_of(roster)) }
-        let result = run_workers(started + 1, inboxes, roster, mut sys, body)
+        let worker = fork { work(inboxes[started], events, seq, roster_of(roster)) }
+        let result = run_workers(started + 1, inboxes, events, seq, roster, mut sys, body)
         std.tasks.Task.join_ok(move worker)
         result
     }
@@ -68,8 +76,9 @@ priv fn deliver_late(late: std.sync.Channel<Activation>, roster: Roster) -> () {
 }
 
 priv fn stop(move sys: System) -> ShutdownReport {
-    let System { inboxes, pools, roster, actors, late } = move sys
+    let System { inboxes, pools, roster, actors, late, events } = move sys
     std.sync.Sink.release(move late)
+    std.sync.Sink.release(move events)
     Vec.drain_with(move inboxes) { move inbox => std.sync.Sink.release(move inbox) }
     actors.fold(ShutdownReport { stopped: 0, dead_letters: 0 }, { report, order =>
         match activate(roster, order, .Drain) {
@@ -92,11 +101,15 @@ pub fn System.spawn<S: std.Portable + std.Storable, M: ?Discard + std.Portable +
     let (role, worker) = admit(mut sys, spec)?
     let state = match move (spec.init)() { .Ok(state) => state, .Err(e) => fail .InitFailed { reason: e.reason } }
     let inbox = sys.inboxes[worker].share()
-    let .Some(order) = seat_actor(move state, spec, role, move inbox, sys.late.share()) else { fail .TooManyActors }
+    let actor = ActorId { value: sys.actors.len() + 1 }
+    let .Some(order) = seat_actor(move state, spec, role, actor, move inbox, sys.late.share(), sys.events.share()) else {
+        fail .TooManyActors
+    }
+    emit(sys.events, .Spawned { actor, name: spec.name.clone(), context: spec.context.clone() })
     if activate(sys.roster, order, .Check) == .NoActor {
         let _ = Activation { order, phase: .Drain }.run(spec)
         fail .UnknownActor
     }
     sys.actors.push(order)
-    Ref { id: ActorId { value: sys.actors.len() }, order }
+    Ref { id: actor, order }
 }

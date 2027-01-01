@@ -60,3 +60,5 @@ priv fn on_error(s: Supervision, e: ActorError, move history: Vec<u64>, now: u64
 priv fn on_exit(s: Supervision, move history: Vec<u64>, now: u64) -> Ruling {
     ruled(s, if s.child == .Permanent { .Restart } else { .Stop }, .Requested, history, now)
 }
+
+priv fn limit_error() -> ActorError { ActorError { reason: "restart limit" } }

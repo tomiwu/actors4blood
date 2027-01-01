@@ -36,6 +36,42 @@ priv fn close_is_pending(mut sys: actors4blood.System) -> bool needs { actors4bl
     }
 }
 
+priv fn on_init() -> Result<u64, actors4blood.ActorError> { .Ok(0) }
+
+priv fn on_add(move total: u64, move n: u64) -> Result<actors4blood.Next<u64>, actors4blood.ActorError> {
+    .Ok(.Continue { state: total + n })
+}
+
+priv fn on_dead(move n: u64) -> () { }
+
+priv fn counter() -> actors4blood.ActorSpec<u64, u64> { actors4blood.ActorSpec.new("counter", on_init, on_add, on_dead) }
+
+priv fn roster(mut r: actors4blood.Roster) -> () { r.add("counter", { a => a.run(counter()) }) }
+
+priv fn counted(mut sys: actors4blood.System) -> bool needs { actors4blood.EventSink } {
+    match try actors4blood.System.spawn(mut sys, counter()) {
+        .Ok(r) => actors4blood.Ref.try_tell(r, 1).is_ok(),
+        .Err(_) => false,
+    }
+}
+
+priv fn run_counter() -> bool needs { std.tasks.Tasks, actors4blood.EventSink } {
+    match try actors4blood.System.run(actors4blood.SystemConfig.standard(1, 1), roster, counted) {
+        .Ok((sent, _)) => sent,
+        .Err(_) => false,
+    }
+}
+
+priv fn logged_events() -> Vec<actors4blood.Event> {
+    let id = actors4blood.ActorId { value: 1 }
+    [
+        .Spawned { actor: id, name: "counter", context: "default" },
+        .Enqueued { actor: id, depth: 1 },
+        .Handled { actor: id },
+        .Stopped { actor: id, reason: .Shutdown },
+    ]
+}
+
 test "contract TKT-1: a probe spawns on a system and reports its ref [pending]" {
     provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } { assert on_system { mut sys => spawn_is_pending(mut sys) } }
 }
@@ -56,6 +92,12 @@ test "contract TKT-5: run_until_idle returns when no mailbox holds a message and
     provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } { assert on_system { mut sys => run_until_idle(mut sys) is .Err(.NotImplemented) } }
 }
 
-test "contract TKT-6: the memory event log records the events in sequence order and take empties it [pending]" {
-    provide { EventLog.Memory } { assert EventLog.take() is .Err(.NotImplemented) }
+test "contract TKT-6: the memory event log records the events in sequence order and take empties it" {
+    provide { std.tasks.Tasks.Deterministic, EventLog.Memory } {
+        assert run_counter()
+        let records = EventLog.take()?
+        assert [r.seq for r in records] == [1, 2, 3, 4]
+        assert [r.event.clone() for r in records] == logged_events()
+        assert EventLog.take()? == []
+    }
 }

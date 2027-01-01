@@ -295,7 +295,7 @@ Rules for supervision:
 - **SUP-9** A `Temporary` child is never restarted: a `Restart` directive of a declared error becomes `Stop`, and the actor stops with `StopReason.Directive`.
 - **SUP-10** A `Permanent` child restarts after `Next.Stop`, inside the limit (**SUP-5**). A `Transient` or `Temporary` child stops with `StopReason.Requested`.
 - The restart times and the limit use the monotonic clock of the worker (`std.perf.now_ns`). The time of a restart falls out of the window when it is `window_ms` old.
-- The runtime emits no event yet. Issue #8 adds the events that **SUP-4**, **SUP-6** and **SUP-7** name. A restart, a stop and an escalation are visible now through the mailbox, the refs and the notices of section 3.7a.
+- The runtime emits the events that **SUP-4**, **SUP-6** and **SUP-7** name (section 3.9).
 - **SUP-7** Stop: the runtime closes the mailbox, passes each pending message to `dead_letter` in mailbox order exactly once, and emits `DeadLetter` for each. The `dead_letter` function ends each `Reply` in its message with `Reply.cancel`, so each asker gets `Abandoned`. Then the runtime emits `Stopped { reason }`. Later sends return `Stopped`.
 
 ### 3.7a Lifecycle and watch (`lifecycle.blood`)
@@ -422,7 +422,7 @@ pub layer EventSink.Discard: EventSink
 
 | Item | Purpose | Conditions | Ownership |
 |---|---|---|---|
-| `StopReason` | Why an actor stopped. `RestartLimit` is for a `Restart` that the limit ended. | None. | Copy. |
+| `StopReason` | Why an actor stopped. `RestartLimit` is not used in v0.1: a `Restart` that the limit ended stops the actor with `Directive` (**SUP-5**). | None. | Copy. |
 | `Event` | One fact about the life of an actor or the flow of messages. It has ids, names, counts and reasons. It has no message content. | `Enqueued.depth` is the mailbox length after the enqueue. | Owns its text. |
 | `EventRecord` | An event with its sequence number. | `seq` starts at 1. | Owns the event. |
 | `EventSink` | The hook for event data. A layer turns records into a visualization, a log or an audit trail. | `record` does not fail and does not block. It runs on a worker, and only shareable services can be used in it. | `record` borrows the record. |
@@ -431,6 +431,10 @@ pub layer EventSink.Discard: EventSink
 - **EVT-1** The records of a system have `seq` 1, 2, 3 and so on, in the order of the events.
 - **EVT-2** The events of one actor start with `Spawned` and end with `Stopped`. The events between them are in the order in which they happened. `Spawned` is emitted by `spawn` after `init`.
 - **EVT-3** The default layer `EventSink.Discard` drops every record. This is the only place where data leaves the system silently, and it holds events, not messages.
+- `Spawned` is emitted when the actor is in place. `Enqueued` is emitted before the message can be handled, so `Enqueued` comes before `Handled` or `DeadLetter` of the same message. `Rejected` is emitted for each send that a live mailbox refuses, with `Full` or `Stopped`. A send to an actor that has stopped has no mailbox and emits nothing.
+- `Handled` follows a handler that returns `Ok`. `Failed` follows a handler that returns `Err`, with the `Directive` that supervision picked. `Restarted.count` is the number of restarts in the restart window, including this one. `Escalated` comes between `Failed` and `Stopped`. An escalation that the limit of a `Permanent` child caused after `Next.Stop` has the error reason `restart limit`.
+- Senders and workers queue events in one channel. `EventSink.record` runs on a worker after each activation and at the end of `System.run`, one record at a time. A mutex gives the numbers of `seq`. A layer can rely on the order of `seq`, but not on when a record arrives.
+- Events are off by default: `EventSink.Discard` drops the records. Without a sink the runtime still queues an event, which costs one channel send and no copy of a message. A `Spawned` event copies the name and the context. A `Failed` event copies the error text.
 - The event hook is the input of the later visualization app, and of the observability and audit features of v0.3 and v0.4. Event data never holds a message, so the hook costs no copy of a message.
 
 ### 3.10 Codec interface (`codec.blood`)
