@@ -40,7 +40,35 @@ A local test on Blood 0.0.30 proved this form with a `file://` repository.
 | bench | v0.1 (not published) |
 | examples | v0.1 (not published) |
 
+## 3a. Issue order
+
+1. #1: PRD (done).
+2. #2: CI and workspace scaffold.
+3. #17: package contracts and compiling stubs.
+4. #18: TLA+ model, checked by TLC in the required CI job `model`.
+5. #3 to #11: implementation module by module, against `docs/contracts.md`.
+6. #12 to #16: later versions v0.2 to v0.4.
+
+| Issue | Blocked by |
+|---|---|
+| #2 CI | #1 |
+| #17 Contracts | #2 |
+| #18 TLA+ model | #2 |
+| #3 Execution contexts | #2, #17 |
+| #4 Moved messages and Reply | #3, #17, #18 |
+| #5 Bounded mailbox | #4, #17, #18 |
+| #6 Lifecycle and supervision | #5, #17, #18 |
+| #7 Zero-copy sharing | #4, #17 |
+| #8 Event data hooks | #6, #17 |
+| #9 Codec interface | #4, #17 |
+| #10 Testkit | #6, #17 |
+| #11 Benchmarks | #7, #17 |
+
 ## 4. Decisions (veto allowed)
+
+### Development order
+
+- Contracts first, then code module by module (2027-01-01). First write the package contracts and the TLA+ model. Then implement each module against `docs/contracts.md`. A change to a public signature needs an ADR. The contract tests for the package must pass.
 
 ### Product decisions Q1-Q22
 
@@ -78,7 +106,7 @@ A local test on Blood 0.0.30 proved this form with a `file://` repository.
 | PS3 | Fine-grained PAT for tomiwu/actors4blood only: Contents, Issues, Pull requests, Workflows, Administration, Actions, all read/write. Requested after the repo exists. Name in the loop: `GH_PAT_ACTORS4BLOOD`. |
 | PS4 | `CURSOR_API_KEY` for the Grok reviewer, in `.sandcastle/.env`. `LOOP_WEBHOOK_URL` and `LOOP_WEBHOOK_KEY`, in `/workspace/actors4blood-state/webhook.env`. `CLAUDE_CODE_OAUTH_TOKEN` is available on the box. |
 | PS5 | Blood 0.0.30, Clang 16 or later, workspace of packages, tests in `*_tests.blood`, crap4blood with bloodwork 0.2.1. |
-| PS6 | Required CI jobs: `check`, `lint`, `test`, `build`, `crap`, `bench`, `consumers`. No `format` job, because Blood has no formatter. Branch protection on main: every job required, force-push off. |
+| PS6 | Required CI jobs: `check`, `lint`, `test`, `build`, `crap`, `bench`, `consumers`, `model`. Issue #2 sets up the first seven jobs. Issue #18 adds `model` and updates branch protection to require it. No `format` job, because Blood has no formatter. Branch protection on main: every job required, force-push off. |
 
 GATE=github. GitHub Actions runs the jobs, and branch protection on main requires every job. The loop squash-merges with `--match-head-commit` when every required check on the head SHA has conclusion "success".
 
@@ -113,6 +141,8 @@ GATE=github. GitHub Actions runs the jobs, and branch protection on main require
 | tsx | 4.23.15 |
 | Claude Code | 2.1.358 (image) |
 | Cursor CLI | 2026.12.29 or later |
+| TLA+ tools (tla2tools.jar) | 1.8.0 (SHA-256 31fe0a81bb10c68f42b1a3fbfb9b3134122e866bfe6191869291b4d41a55191c) |
+| Java | Eclipse Temurin 25 JRE, 25.0.5.1+2 |
 
 ## 7. Test decisions
 
@@ -124,7 +154,7 @@ GATE=github. GitHub Actions runs the jobs, and branch protection on main require
 - Benchmarks compare actors4blood with pulse and with plain channels, and compare move, `Shared<T>` and `Chunked<T>` with copying. CI fails on a regression above 20% against the stored baseline.
 - The `consumers` job builds a small external project that depends on each package alone through a Git `path`.
 - A deterministic test fails when a sample log contains a fake PAT value.
-- Concurrency design: before the scheduler code, write the message order and shutdown rules in docs. Consider a TLA+ model for the scheduler and supervision if the rules become complex.
+- Concurrency design: before the scheduler code, write the package contracts in `docs/contracts.md` and a TLA+ model of the mailbox, ask/Reply and supervision in `specs/`. The CI job `model` runs TLC. Each implementation issue makes the contract tests for its package pass.
 
 ## 8. Later versions (milestone list)
 
