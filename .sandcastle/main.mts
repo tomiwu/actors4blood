@@ -27,7 +27,7 @@
 //  8. ## Verification = the command and the pasted tail of its real output; before/after numbers.
 //  9. Effort per phase (EFFORT_<PHASE>; a format/lint-only fixer uses low).
 //  Status file STATUS_FILE (JSON: phase, model, issue, startedAt, lastOutputAt).
-// 10. Cursor CLI (local `agent` only, never Cursor cloud agents). Owner rule 2027-01-01:
+// 10. Cursor CLI (local `agent` only, never Cursor cloud agents). Owner rule 2027-01-01 (fallback off by default):
 //     Claude Code stays the primary agent. A Claude limit changes to the Cursor CLI fallback chain
 //     until the reset: claude-opus-5-6-high, then gpt-6.3-astra-high.
 //     Owner rule 2027-01-01 replaces the blueprint v0.4 fallback order.
@@ -37,7 +37,7 @@
 //     Owner rule 2027-01-01: REVIEW_AGENT=cursor always uses REVIEW_CURSOR_MODELS for the reviewer.
 //     Only that reviewer can use grok-* models. REVIEW_AGENT=claude keeps the review behavior above. AGENT_PRIMARY=cursor (not the
 //     normal mode) makes the Cursor chain the only agent. The key must be a CURSOR_API_KEY line in
-//     .sandcastle/.env (gitignored). CURSOR_FALLBACK=0 turns the CLI off.
+//     .sandcastle/.env (gitignored). CURSOR_FALLBACK=0 (default) turns fallback authors off; the reviewer stays.
 //     The host checks run after each phase of the Cursor CLI.
 //
 // Usage:
@@ -54,7 +54,8 @@ import {
   agentBeforePhase,
   availableCursorModels,
   cached,
-  CLAUDE_LIMIT,
+  classifyAgentRun,
+  type RunKind,
   cursorReviewCandidates,
   effortFor,
   isClaudeLabel,
@@ -120,8 +121,6 @@ const CHECK_NAMES = CONFIG.checks.map(([, cmd]) => `\`${cmd}\``).join(", ");
 
 type RunOptions = Omit<Parameters<sandcastle.Sandbox["run"]>[0], "agent">;
 
-const STALL =
-  /usage limit|rate limit|limit reached|hit your (?:[\w-]+ )?limit|quota|credit balance|overloaded|not logged in|authentication required/i;
 const CONTAINER_BROKEN =
   /crun: error|OCI runtime|no such container|container .* is not running|ExecError: Command failed \(exit 127\)/i;
 const MODELS = [
@@ -132,8 +131,10 @@ const MODELS = [
 ];
 // Sandcastle copies only the keys of .sandcastle/.env into the sandbox (the value can come from the
 // env). Thus the Cursor CLI can authenticate only when the file has the key. Never log the value.
+// Owner rule 2027-01-01: Cursor fallback authors are off by default. CURSOR_FALLBACK=1 enables
+// them. This switch does not change the Cursor CLI reviewer.
 function cursorKeyReady(): boolean {
-  if (process.env.CURSOR_FALLBACK === "0") return false;
+  if (process.env.CURSOR_FALLBACK !== "1") return false;
   let line = "";
   try {
     line =
@@ -217,7 +218,7 @@ const agentChainMessage =
     ? `Agent chain: Cursor CLI only: ${LABELS.join(" -> ")}. Review: ${CURSOR_REVIEW_DEFAULT} (or ${cursorReviewModel(CURSOR_REVIEW_DEFAULT)} when the author is ${CURSOR_REVIEW_DEFAULT}).`
     : CURSOR_READY
       ? `Agent chain: ${LABELS.join(" -> ")}. A Claude limit changes to the Cursor CLI until the reset. Cursor review: ${CURSOR_REVIEW_DEFAULT} (or ${cursorReviewModel(CURSOR_REVIEW_DEFAULT)} when the author is ${CURSOR_REVIEW_DEFAULT}).`
-      : `Agent chain: ${LABELS.join(" -> ")}. Cursor CLI fallback is off (no CURSOR_API_KEY in .sandcastle/.env, or CURSOR_FALLBACK=0).`
+      : `Agent chain: ${LABELS.join(" -> ")}. Cursor CLI fallback is off (default; set CURSOR_FALLBACK=1 to enable it, with CURSOR_API_KEY).`
 ;
 console.log(
   REVIEW_AGENT === "cursor"
@@ -345,8 +346,6 @@ function prepareContext(worktreePath: string, issueNumber: string, phase: string
   }
 }
 
-const MODEL_NOT_AVAILABLE =
-  /not included in your (?:weekly )?usage|ActionRequiredError|model not found|invalid model|unknown model/i;
 
 // Dedicated Cursor review (owner rule 2027-01-01). A review failure does not change the
 // implementer chain and does not set the Claude limit time.
@@ -388,14 +387,19 @@ async function runCursorReview(
             }),
           });
           const runLog = logTailSince("reviewer", logStart);
-          if (value.commits.length || !(STALL.test(runLog) || MODEL_NOT_AVAILABLE.test(runLog)))
-            return { ok: true as const, value };
-          return { ok: false as const, failure: "stall text in the agent log: " + runLog.slice(-300) };
+          const found = classifyAgentRun(agentName, { log: runLog, commits: value.commits.length });
+          if (found.kind === "none") return { ok: true as const, value };
+          return { ok: false as const, kind: found.kind, failure: "error line in the agent log: " + found.line };
         } catch (error) {
           if (CONTAINER_BROKEN.test(String(error))) throw error;
+          const found = classifyAgentRun(agentName, {
+            error: String(error),
+            log: logTailSince("reviewer", logStart),
+          });
           return {
             ok: false as const,
-            failure: String(error) + " " + logTailSince("reviewer", logStart).slice(-600),
+            kind: found.kind,
+            failure: found.line || String(error),
           };
         } finally {
           clearInterval(beat);
@@ -407,6 +411,17 @@ async function runCursorReview(
       },
     );
     if (result.ok) return result.value;
+    if (result.kind === "cursor-limit") {
+      const until = Date.now() + PAUSE_MINUTES * 60_000;
+      console.log(
+        "Cursor usage limit in reviewer. Pause until " +
+          new Date(until).toISOString() +
+          ". The issue is not failed.",
+      );
+      saveStatus("pause", "Cursor usage limit in reviewer", new Date().toISOString(), null, "Cursor CLI (" + REVIEW_CURSOR_MODELS[0] + ")");
+      await sleepUntil(until);
+      continue;
+    }
     if (pauses >= MAX_PAUSES)
       throw new Error(
         "All Cursor review models failed " + (MAX_PAUSES + 1) + " times. Last error: " + result.failure.slice(0, 300),
@@ -488,6 +503,7 @@ async function runPhase(
       }
     }, 30_000);
     let failure = "";
+    let kind: RunKind = "stall";
     const logStart = logMark(name);
     try {
       const result = await sandbox.run({
@@ -498,38 +514,60 @@ async function runPhase(
           : sandcastle.claudeCode(model, { effort, env }),
       });
       const runLog = logTailSince(name, logStart);
-      if (result.commits.length || !STALL.test(runLog)) return result;
-      failure = `stall text in the agent log: ${runLog.slice(-300)}`;
+      const found = classifyAgentRun(agentName, { log: runLog, commits: result.commits.length });
+      if (found.kind === "none") return result;
+      kind = found.kind;
+      failure = `error line in the agent log: ${found.line}`;
     } catch (error) {
       // A broken container runtime is not a Claude limit. Do not pause and retry in the same
       // sandbox: crash, so that loop_crashed is sent and a restart creates a new sandbox.
       if (CONTAINER_BROKEN.test(`${error}`)) throw error;
-      failure = `${error} ${logTailSince(name, logStart).slice(-600)}`;
+      const found = classifyAgentRun(agentName, {
+        error: String(error),
+        log: logTailSince(name, logStart),
+      });
+      kind = found.kind;
+      failure = found.line || String(error);
       // Any error of the Cursor CLI (limit, login, prompt too long for argv) is a stall:
       // the loop then waits for Claude, as before the fallback.
-      if (!onCursor && !STALL.test(failure)) throw error;
+      if (!onCursor && found.kind === "error") throw error;
     } finally {
       clearInterval(beat);
     }
-    console.log(`${agentName} stalled in ${name}: ${failure.slice(0, 300)}`);
-    if (!onCursor && CLAUDE_LIMIT.test(failure)) {
+    if (kind === "cursor-limit")
+      console.log(`Cursor usage limit: ${agentName} in ${name}: ${failure.slice(0, 300)}. The issue is not failed.`);
+    else
+      console.log(`${agentName} stalled in ${name}: ${failure.slice(0, 300)}`);
+    if (!onCursor && kind === "claude-limit") {
       const w = limitWait(failure, Date.now(), PAUSE_MINUTES, LIMIT_MAX_HOURS);
       claudeResetAtMs = w.untilMs;
       console.log(
         `Claude limit: Claude is free again at ${new Date(w.untilMs).toISOString()} (${w.reason}).`,
       );
     }
-    const next = nextAgentAfterStall(LABELS, agentIndex, failure);
+    const next = nextAgentAfterStall(
+      LABELS,
+      agentIndex,
+      kind === "cursor-limit" ? "Cursor provider unavailable" : failure,
+    );
     if (next >= 0) {
       console.log(`Change from ${agentName} to ${LABELS[next]} and run ${name} again.`);
       agentIndex = next;
       continue;
     }
-    if (pauses >= MAX_PAUSES)
+    if (kind === "cursor-limit" && onCursor && isClaudeLabel(LABELS[0]) &&
+        !(claudeResetAtMs !== undefined && claudeResetAtMs > Date.now())) {
+      console.log("Return to " + LABELS[0] + " after the Cursor usage limit.");
+      agentIndex = 0;
+      claudeResetAtMs = undefined;
+      continue;
+    }
+    // Usage limits are not issue failures. Do not stop the issue after repeated limit pauses.
+    if (kind !== "cursor-limit" && pauses >= MAX_PAUSES)
       throw new Error(
         `All models stalled ${MAX_PAUSES + 1} times. Last error: ${failure.slice(0, 300)}`,
       );
-    pauses++;
+    if (kind !== "cursor-limit") pauses++;
     // A known Claude reset in the future: wait for it (also after a Cursor failure).
     const w =
       claudeResetAtMs !== undefined && claudeResetAtMs > Date.now()
@@ -537,7 +575,7 @@ async function runPhase(
             untilMs: claudeResetAtMs,
             reason: `wait for the Claude limit reset${onCursor ? " (the Cursor CLI also failed)" : ""}`,
           }
-        : CLAUDE_LIMIT.test(failure) && !onCursor
+        : kind === "claude-limit" && !onCursor
           ? limitWait(failure, Date.now(), PAUSE_MINUTES, LIMIT_MAX_HOURS)
           : {
               untilMs: Date.now() + PAUSE_MINUTES * 60_000,

@@ -351,6 +351,81 @@ check(
   );
 }
 
+{
+  const policy: Record<string, any> = await import("./loop-policy.mts");
+  const source = readFileSync(join(import.meta.dirname, "main.mts"), "utf8");
+  type Run = { log?: string; error?: string; commits?: number };
+  const detect = (agent: string, run: Run): string => {
+    if (typeof policy.classifyAgentRun === "function")
+      return policy.classifyAgentRun(agent, run).kind;
+    // Old implementation, for the regression run without the fix.
+    const literals = source.match(/const STALL =\s*\/(.+)\/i;/);
+    if (!literals) throw new Error("Cannot find the old stall detection.");
+    const old = new RegExp(literals[1], "i");
+    const isCursor = agent.startsWith("Cursor CLI");
+    if (run.error !== undefined) {
+      const failure = run.error + " " + (run.log ?? "").slice(-600);
+      return isCursor || old.test(failure) ? "stall" : "error";
+    }
+    if (run.commits || !old.test(run.log ?? "")) return "none";
+    return "stall";
+  };
+  const claude = "Claude Code (claude-sonnet-5-5)";
+  const sample = "I could not implement issue #3, and I made no commit. The repo is unchanged. I also could not post this as an issue comment, because `gh` is not logged in here (no `gh auth login` or `GH_TOKEN`). The host needs to relay it.\nI am not emitting `<promise>COMPLETE</promise>`, because the issue is not done.\nAgent stopped\nRun complete: agent finished after 1 iteration(s).";
+  const exact = "stall text in the agent log: romise>`, because the issue is not done.";
+  for (const [label, text] of [["issue #3 prose", sample], ["exact log sample", exact]]) {
+    const got = detect(claude, { log: text });
+    check("stall regression: " + label + " is not a stall", got === "none", "classified as " + got);
+  }
+  const proseMention = "The library reports a rate limit, a usage limit, quota errors and an overloaded queue.";
+  check("stall regression: prose with limit words is not a stall", detect(claude, { log: proseMention }) === "none");
+
+  check(
+    "stall regression: Claude error about code is not hidden by agent prose",
+    detect(claude, { error: "AgentError: claude-code exited with code 1:\nType check failed", log: sample }) === "error",
+  );
+  const claudeError = "You've hit your 5-hour limit · resets 9pm (UTC)";
+  check("limit: Claude thrown error", detect(claude, { error: "(FiberFailure) AgentError: claude-code exited with code 1:\n" + claudeError }) === "claude-limit");
+  check("limit: Claude log line", detect(claude, { log: claudeError + "\nAgent stopped" }) === "claude-limit");
+
+  for (const model of ["claude-opus-5-6-high", "gpt-6.3-astra-high", "grok-4.7-high"]) {
+    const cursor = "Cursor CLI (" + model + ")";
+    const text = "(FiberFailure) AgentError: cursor exited with code 1:\nActionRequiredError: " + model + " is not included in your weekly usage Buy credits or switch to a Grok model to continue.";
+    check("limit: Cursor thrown error " + model, detect(cursor, { error: text }) === "cursor-limit");
+    check("limit: Cursor log line " + model, detect(cursor, { log: text.split("\n")[1] }) === "cursor-limit");
+  }
+  check(
+    "limit: Cursor usage text from a Claude agent is not a Claude limit",
+    detect(claude, { error: "ActionRequiredError: The model is not included in your weekly usage" }) === "cursor-limit",
+  );
+
+  const startScript = readFileSync(join(import.meta.dirname, "..", "scripts", "start-loop.sh"), "utf8");
+  check(
+    "fallback: default off, one variable enables it",
+    startScript.includes('export CURSOR_FALLBACK="${CURSOR_FALLBACK:-0}"') &&
+      source.includes('process.env.CURSOR_FALLBACK !== "1"'),
+  );
+  check(
+    "fallback: disabled models remain in the configuration",
+    startScript.includes(":-claude-opus-5-6-high,gpt-6.3-astra-high}") &&
+      source.includes('"claude-opus-5-6-high"') &&
+      source.includes('"gpt-6.3-astra-high"'),
+  );
+  check(
+    "fallback: reviewer stays Cursor CLI with Grok",
+    startScript.includes('export REVIEW_AGENT="${REVIEW_AGENT:-cursor}"') &&
+      startScript.includes(":-grok-5-high,grok-4.7-high}"),
+  );
+  check(
+    "stall: main uses the classifier for implementer and reviewer",
+    !source.includes("STALL.test(") && (source.match(/classifyAgentRun\(/g) ?? []).length >= 4,
+  );
+  check(
+    "limit: Cursor usage limit does not increase the pause count",
+    source.includes('kind === "cursor-limit"') && source.includes("Cursor usage limit"),
+  );
+}
+
 const t0 = Date.now();
 await sleepUntil(t0 + 120, 20);
 check("sleepUntil: wall-clock deadline reached", Date.now() - t0 >= 120);
