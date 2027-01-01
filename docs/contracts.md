@@ -286,25 +286,32 @@ Rules for supervision:
 ### 3.8 Zero-copy sharing (`sharing.blood`)
 
 ```blood
-pub enum SharingError { CountOverflow, NotImplemented }
+pub enum SharingError { CountOverflow }
 
-pub enum ChunkError { InvalidParts, AllIssued, ForeignPart, Outstanding, NotImplemented }
+pub enum ChunkError { InvalidParts, AllIssued, ForeignPart, Outstanding }
 
-pub linear struct Shared<T> { priv value: T }
+pub linear struct Shared<T> { priv inner: std.sync.Shared<T> }
 
-pub linear struct Chunked<T> { priv id: u64 }
+pub linear struct Chunked<T> {
+    priv id: u64,
+    priv taken_parts: u64,
+    priv taken_items: u64,
+    priv waiting: Vec<Vec<T>>,
+    priv issued: Vec<Place>,
+    priv joined: Vec<Chunk<T>>,
+}
 
 pub struct Chunk<T> { priv owner: u64, index: u64, offset: u64, items: Vec<T> }
 
 pub struct Refused<V> { value: V, error: ChunkError }
 
-pub fn Shared.new<T>(move value: T) -> Shared<T>
+pub fn Shared.new<T: std.Portable + std.Shareable>(move value: T) -> Shared<T>
 
-pub fn Shared.share<T>(s: Shared<T>) -> Result<Shared<T>, SharingError>
+pub fn Shared.share<T: std.Portable + std.Shareable>(s: Shared<T>) -> Result<Shared<T>, SharingError>
 
-pub fn Shared.with<T, R>(s: Shared<T>, f: T -> R) -> R
+pub fn Shared.with<T: std.Portable + std.Shareable, R>(s: Shared<T>, f: T -> R) -> R
 
-pub fn Shared.release<T>(move s: Shared<T>) -> ()
+pub fn Shared.release<T: std.Portable + std.Shareable>(move s: Shared<T>) -> ()
 
 pub fn Chunked.split<T>(move buf: Vec<T>, parts: u64) -> Result<Chunked<T>, Refused<Vec<T>>>
 
@@ -313,6 +320,8 @@ pub fn Chunked.take<T>(mut c: Chunked<T>) -> Result<Chunk<T>, ChunkError>
 pub fn Chunked.join<T>(mut c: Chunked<T>, move part: Chunk<T>) -> Result<(), Refused<Chunk<T>>>
 
 pub fn Chunked.finish<T>(move c: Chunked<T>) -> Result<Vec<T>, Refused<Chunked<T>>>
+
+pub fn Chunked.release<T>(move c: Chunked<T>) -> ()
 ```
 
 | Item | Purpose | Preconditions and postconditions | Ownership |
@@ -320,17 +329,18 @@ pub fn Chunked.finish<T>(move c: Chunked<T>) -> Result<Vec<T>, Refused<Chunked<T
 | `SharingError` | `CountOverflow`: the reference count cannot grow. | None. | Copy. |
 | `ChunkError` | Why a chunk operation is refused. | `InvalidParts`, `AllIssued`, `ForeignPart`, `Outstanding`. | Copy. |
 | `Shared<T>` | Read-only data for many readers. An atomic reference count lives in the handle. | Each handle ends with `Shared.release`. The value is freed with the last handle. | Linear. The value moves in and is never copied. |
-| `Chunked<T>` | A buffer that is split into disjoint owned parts. | Ends with `Chunked.finish`. | Linear. Owns the parts that are not issued. |
+| `Chunked<T>` | A buffer that is split into disjoint owned parts. | Ends with `Chunked.finish` or `Chunked.release`. | Linear. Owns the parts that are not issued. |
 | `Chunk<T>` | One owned part. It moves to a worker actor as a message. | `offset` is the position of `items[0]` in the buffer. `items` can change, but its length cannot. | Owned by one actor at a time. |
 | `Refused<V>` | A refused operation gives the value back, with the error. | None. | Moves `value` back. |
 | `Shared.new` | Puts a value under a reference count. | Post: one handle. | Moves `value`. |
 | `Shared.share` | Makes one more handle of the same value. | Post: the count is one higher. | Borrows the handle. The new handle is owned. |
 | `Shared.with` | Lets `f` read the value. | `f` gets a read borrow. The value cannot change. | Borrows. |
 | `Shared.release` | Gives up one handle. | Post: the last release frees the value. | Consumes the handle. |
-| `Chunked.split` | Splits a buffer into `parts` parts. | Pre: `1 <= parts <= buf.len()`. | Moves the buffer. A refusal returns it. |
+| `Chunked.split` | Splits a buffer into `parts` parts. | Pre: `1 <= parts <= buf.len()`. Part 0 keeps the allocation of the buffer. Each element of the other parts moves to a new allocation and is never cloned. | Moves the buffer. A refusal returns it. |
 | `Chunked.take` | Gives the next part that is not issued. | Order: part 0, 1, 2, and so on. | Moves the part out. |
 | `Chunked.join` | Puts a part back. | The part is from this `Chunked` and has its length. | Moves the part in. A refusal returns it. |
-| `Chunked.finish` | Gives back the joined buffer. | Pre: every issued part is joined. | Consumes the value. A refusal returns it. |
+| `Chunked.finish` | Gives back the joined buffer. | Pre: every issued part is joined. A part that was not issued is still in the buffer. | Consumes the value. A refusal returns it. |
+| `Chunked.release` | Gives up the buffer, for example when an actor lost a part. | None. | Consumes the value and frees the parts that it holds. |
 
 - **SHR-1** `Shared.with` gives `f` a read borrow of the value. The value is not copied.
 - **SHR-2** `Shared.share` returns another handle of the same value and adds 1 to the count. It fails with `CountOverflow` when the count cannot grow.
@@ -338,8 +348,10 @@ pub fn Chunked.finish<T>(move c: Chunked<T>) -> Result<Vec<T>, Refused<Chunked<T
 - **CHK-1** `Chunked.split` makes parts that do not overlap and that together cover every element once, in buffer order. The part sizes differ by at most 1. The first `len % parts` parts have the larger size.
 - **CHK-2** `Chunked.take` gives the parts in order. After the last part it fails with `AllIssued`.
 - **CHK-3** `Chunked.join` puts the part back at its offset. A part from another `Chunked`, a part that is joined already or a part with another length returns `Refused { value: part, error: ForeignPart }`.
-- **CHK-4** `Chunked.finish` returns the buffer in the original order after all parts are joined. Otherwise it returns `Refused { value: chunked, error: Outstanding }`.
-- **CHK-5** `Chunked.split` with `parts` 0, or more parts than elements, returns `Refused { value: buf, error: InvalidParts }`.
+- **CHK-4** `Chunked.finish` returns the buffer in the original order when every issued part is joined. Otherwise it returns `Refused { value: chunked, error: Outstanding }`.
+- **CHK-5** `Chunked.split` with `parts` 0, or more parts than elements, returns `Refused { value: buf, error: InvalidParts }`. An empty buffer thus has no valid number of parts.
+- **CHK-6** `Chunked.release` consumes a `Chunked` in every state, also when a part is lost.
+- Choose by the use. Move a message when one actor needs it. Use `Shared<T>` when many actors read it. Use `Chunked<T>` when actors change parts of it. For elements that own memory, `Chunked<T>` is much faster than copying. For plain numbers, a copy of the parts takes less time than `Chunked<T>` and more memory (ADR 0007).
 
 ### 3.9 Event data hook (`events.blood`)
 
@@ -469,14 +481,50 @@ pub fn version() -> str
 
 ## 5. Package `bench`
 
-Not published. Namespace `bench`. The public API is the set of benchmark functions. A benchmark is `pub fn bench_<name>(mut b: std.perf.Bencher) -> u64`. It runs the loop `while b.step()` and returns a value that passed through `black_box`. `scripts/bench.sh` runs all of them and compares them with `bench/baseline.json`.
+Not published. Namespace `bench`. The public API is the set of benchmark functions. A benchmark is `pub fn bench_<name>(mut b: std.perf.Bencher) -> u64`. It runs the loop `while b.step()` and returns a value that passed through `black_box`. `scripts/bench.sh` runs all of them, prints the results and compares them with `bench/baseline.json`. `scripts/bench.sh --update` writes a new baseline.
 
 ```blood
 pub fn bench_harness_smoke(mut b: std.perf.Bencher) -> u64
+
+pub fn bench_copy_1k(mut b: std.perf.Bencher) -> u64
+
+pub fn bench_move_1k(mut b: std.perf.Bencher) -> u64
+
+pub fn bench_shared_1k(mut b: std.perf.Bencher) -> u64
+
+pub fn bench_chunked_1k(mut b: std.perf.Bencher) -> u64
+
+pub fn bench_copy_parts_1k(mut b: std.perf.Bencher) -> u64
+
+pub fn bench_copy_64k(mut b: std.perf.Bencher) -> u64
+
+pub fn bench_move_64k(mut b: std.perf.Bencher) -> u64
+
+pub fn bench_shared_64k(mut b: std.perf.Bencher) -> u64
+
+pub fn bench_chunked_64k(mut b: std.perf.Bencher) -> u64
+
+pub fn bench_copy_parts_64k(mut b: std.perf.Bencher) -> u64
+
+pub fn bench_copy_1m(mut b: std.perf.Bencher) -> u64
+
+pub fn bench_move_1m(mut b: std.perf.Bencher) -> u64
+
+pub fn bench_shared_1m(mut b: std.perf.Bencher) -> u64
+
+pub fn bench_chunked_1m(mut b: std.perf.Bencher) -> u64
+
+pub fn bench_copy_parts_1m(mut b: std.perf.Bencher) -> u64
+
+pub fn bench_chunked_rows(mut b: std.perf.Bencher) -> u64
+
+pub fn bench_copy_parts_rows(mut b: std.perf.Bencher) -> u64
 ```
 
 - **BCH-1** A public benchmark takes a `Bencher` and returns a `u64` that the optimizer keeps. It uses no network and no real clock outside `Bencher`.
-- Issue #11 adds the benchmarks of the PRD (Q21, Q22): actors4blood against pulse and plain channels, and move, `Shared<T>` and `Chunked<T>` against copying. Each new function needs a line in the block above and a new ADR.
+- The sharing benchmarks (Q22) send a buffer of 1 KiB, 64 KiB or 1 MiB through a channel with one place: as a copy, by move, as a `Shared<T>` handle, and in 4 parts with `Chunked<T>` or with copied parts. The `rows` benchmarks send 1024 elements that own 1 KiB each.
+- The job `bench` fails when the allocations or the heap bytes of a benchmark are more than 20% above the baseline, or when a benchmark of `faster_than` is not faster than its copying benchmark in the same run. The baseline time is information only (ADR 0007).
+- Issue #11 adds the benchmarks of Q21: actors4blood against pulse and plain channels. Each new function needs a line in the block above and a new ADR.
 
 ## 6. Later packages (v0.2 to v0.4)
 

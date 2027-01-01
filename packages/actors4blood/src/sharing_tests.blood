@@ -1,0 +1,163 @@
+namespace actors4blood
+
+linear enum Piece {
+    Read { data: Shared<Vec<u64>>, sums: std.sync.Sink<u64> }
+    Double { part: Chunk<u64>, done: std.sync.Sink<Chunk<u64>> }
+}
+
+priv fn sum(items: [u64]) -> u64 {
+    let total = 0u64
+    for n in items { total = total + n }
+    total
+}
+
+priv fn read_piece(move data: Shared<Vec<u64>>, move sums: std.sync.Sink<u64>) -> () {
+    let _ = sums.try_send(Shared.with(data, { v => sum(v) }))
+    Shared.release(move data)
+    std.sync.Sink.release(move sums)
+}
+
+priv fn double_piece(move part: Chunk<u64>, move done: std.sync.Sink<Chunk<u64>>) -> () {
+    for n in mut part.items { n = n * 2 }
+    let _ = done.try_send(move part)
+    std.sync.Sink.release(move done)
+}
+
+priv fn drop_piece(move piece: Piece) -> () {
+    match move piece {
+        .Read { data, sums } => {
+            Shared.release(move data)
+            std.sync.Sink.release(move sums)
+        },
+        .Double { part: _, done } => std.sync.Sink.release(move done),
+    }
+}
+
+priv fn work_piece(move handled: u64, move piece: Piece) -> Result<Next<u64>, ActorError> {
+    match move piece {
+        .Read { data, sums } => read_piece(move data, move sums),
+        .Double { part, done } => double_piece(move part, move done),
+    }
+    .Ok(.Continue { state: handled + 1 })
+}
+
+priv fn piece_worker() -> ActorSpec<u64, Piece> { ActorSpec.new("piece", from_zero, work_piece, drop_piece) }
+
+priv fn run_piece(a: Activation) -> Outcome { a.run(piece_worker()) }
+
+priv fn piece_cast(mut r: Roster) -> () { r.add("piece", run_piece) }
+
+priv fn give(r: Ref<Piece>, move piece: Piece) -> bool {
+    match move Ref.try_tell(r, move piece) {
+        .Ok(_) => true,
+        .Err(Rejected { msg, reason: _ }) => {
+            drop_piece(move msg)
+            false
+        },
+    }
+}
+
+priv fn give_handle(r: Ref<Piece>, data: Shared<Vec<u64>>, sums: std.sync.Channel<u64>) -> bool {
+    match move Shared.share(data) {
+        .Ok(handle) => give(r, .Read { data: handle, sums: sums.sink() }),
+        .Err(_) => false,
+    }
+}
+
+priv fn give_next(r: Ref<Piece>, mut c: Chunked<u64>, done: std.sync.Channel<Chunk<u64>>) -> bool {
+    match move Chunked.take(mut c) {
+        .Ok(part) => give(r, .Double { part, done: done.sink() }),
+        .Err(_) => false,
+    }
+}
+
+priv fn split_lengths(count: u64, parts: u64) -> Vec<u64> {
+    match move Chunked.split(numbers(0, count), parts) {
+        .Ok(c) => {
+            let found = [part.items.len() for part in takes(mut c, parts)]
+            Chunked.release(move c)
+            found
+        },
+        .Err(_) => [],
+    }
+}
+
+priv fn join_two(mut c: Chunked<u64>, done: std.sync.Channel<Chunk<u64>>) -> bool {
+    let joined = 0u64
+    for _ in 0..2u64 {
+        if move done.recv_timeout(PATIENT_MS * 1000000) is .Ok(part) && refused_part(mut c, move part) is .None { joined = joined + 1 }
+    }
+    joined == 2
+}
+
+priv fn sums_of(sums: std.sync.Channel<u64>) -> Vec<u64> {
+    [sums.recv_timeout(PATIENT_MS * 1000000).ok() ?? 0 for _ in 0..2u64]
+}
+
+priv fn with_two(use_pair: (Ref<Piece>, Ref<Piece>) -> bool) -> bool needs { std.tasks.Tasks, EventSink } {
+    let ran = try System.run(SystemConfig.standard(2, 1), piece_cast) { mut sys =>
+        match (try System.spawn(mut sys, piece_worker()), try System.spawn(mut sys, piece_worker())) {
+            (.Ok(a), .Ok(b)) => use_pair(a, b),
+            _ => false,
+        }
+    }
+    ran is .Ok(r) && r.0
+}
+
+test "two actors read one shared buffer" {
+    let data = Shared.new(numbers(0, 100))
+    let sums = std.sync.Channel.new<u64>(2)
+    defer std.sync.Channel.release(move sums)
+    let keep = sums.sink()
+    defer std.sync.Sink.release(move keep)
+    provide { std.tasks.PoolTasks, EventSink.Discard } {
+        assert with_two({ a, b => give_handle(a, data, sums) && give_handle(b, data, sums) && sums_of(sums) == [4950, 4950] })
+    }
+    assert handles(data) == 1
+    Shared.release(move data)
+}
+
+test "two actors change the parts of one buffer" {
+    let .Ok(c) = Chunked.split(numbers(0, 5), 2) else { assert false; return }
+    let done = std.sync.Channel.new<Chunk<u64>>(2)
+    defer std.sync.Channel.release(move done)
+    let keep = done.sink()
+    defer std.sync.Sink.release(move keep)
+    provide { std.tasks.PoolTasks, EventSink.Discard } {
+        assert with_two({ a, b => give_next(a, mut c, done) && give_next(b, mut c, done) && join_two(mut c, done) })
+    }
+    assert whole(move c) == .Ok([0, 2, 4, 6, 8])
+}
+
+test "the tail parts are shorter by one" {
+    assert split_lengths(10, 4) == [3, 3, 2, 2]
+    assert split_lengths(8, 4) == [2, 2, 2, 2]
+    assert split_lengths(3, 3) == [1, 1, 1]
+    assert split_lengths(3, 1) == [3]
+}
+
+test "finish puts the parts that were not issued after the joined parts" {
+    let .Ok(c) = Chunked.split(numbers(0, 7), 3) else { assert false; return }
+    let .Ok(part) = Chunked.take(mut c) else { assert false; return }
+    assert refused_part(mut c, move part) is .None
+    assert whole(move c) == .Ok(numbers(0, 7))
+}
+
+test "split and join move elements that own memory" {
+    let .Ok(c) = Chunked.split([numbers(0, n) for n in 1..=5u64], 2) else { assert false; return }
+    while true {
+        let .Ok(part) = Chunked.take(mut c) else { break }
+        assert Chunked.join(mut c, move part).is_ok()
+    }
+    assert whole(move c) == .Ok([numbers(0, n) for n in 1..=5u64])
+}
+
+test "share fails when the count is at its limit" {
+    let s = Shared.new(1u64)
+    assert (share_below(s, 1).map({ move t => Shared.release(move t) }) == .Err(.CountOverflow))
+    let .Ok(t) = share_below(s, 2) else { assert false; return }
+    assert handles(s) == 2
+    Shared.release(move t)
+    assert handles(s) == 1
+    Shared.release(move s)
+}

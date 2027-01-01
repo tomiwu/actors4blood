@@ -91,29 +91,44 @@ priv fn ended(end: (move Reply<u64>) -> ()) -> Result<u64, std.sync.TryRecvError
     answers.try_recv()
 }
 
-priv fn split_is_pending(move buf: Vec<u64>, parts: u64) -> bool {
-    match Chunked.split(move buf, parts) {
-        .Err(r) => r.error == ChunkError.NotImplemented && r.value.len() == 3,
-        .Ok(c) => { let Chunked { id } = move c; false },
+priv fn handles<T: std.Portable + std.Shareable>(s: Shared<T>) -> u64 { std.sync.Shared.strong_count(s.inner) }
+
+priv fn numbers(first: u64, count: u64) -> Vec<u64> { [first + n for n in 0..count] }
+
+priv fn whole<T>(move c: Chunked<T>) -> Result<Vec<T>, ChunkError> {
+    match move Chunked.finish(move c) {
+        .Ok(buf) => .Ok(buf),
+        .Err(Refused { value, error }) => {
+            Chunked.release(move value)
+            .Err(error)
+        },
     }
 }
 
-priv fn share_is_pending(move s: Shared<u64>) -> bool {
-    let pending = match Shared.share(s) { .Err(e) => e == SharingError.NotImplemented, .Ok(t) => { Shared.release(move t); false } }
-    Shared.release(move s)
-    pending
+priv fn takes(mut c: Chunked<u64>, count: u64) -> Vec<Chunk<u64>> {
+    let parts: Vec<Chunk<u64>> = []
+    for _ in 0..count {
+        if move Chunked.take(mut c) is .Ok(part) { parts.push(move part) }
+    }
+    parts
 }
 
-priv fn finish_is_pending(move c: Chunked<u64>) -> bool {
-    match Chunked.finish(move c) {
-        .Err(Refused { value, error }) => { let Chunked { id } = move value; error == ChunkError.NotImplemented },
-        .Ok(v) => false,
+priv fn refused_part(mut c: Chunked<u64>, move part: Chunk<u64>) -> Option<(ChunkError, Vec<u64>)> {
+    match move Chunked.join(mut c, move part) {
+        .Ok(_) => .None,
+        .Err(Refused { value, error }) => .Some((error, value.items)),
     }
 }
 
-priv fn chunked() -> Chunked<u64> { Chunked { id: 1 } }
-
-priv fn part() -> Chunk<u64> { Chunk { owner: 1, index: 0, offset: 0, items: [1u64, 2u64] } }
+priv fn refused_split(move buf: Vec<u64>, parts: u64) -> Option<(ChunkError, Vec<u64>)> {
+    match move Chunked.split(move buf, parts) {
+        .Ok(c) => {
+            Chunked.release(move c)
+            .None
+        },
+        .Err(Refused { value, error }) => .Some((error, value)),
+    }
+}
 
 test "contract CTX-1: the standard configuration has one default and one blocking context" {
     let c = SystemConfig.standard(4, 2)
@@ -389,42 +404,85 @@ test "contract SUP-7: stop dead-letters each pending message once and cancels it
 }
 
 test "contract SHR-1: with reads the shared value without a copy" {
-    let s = Shared.new(41u64)
-    assert Shared.with(s, { v => v + 1 }) == 42
+    let s = Shared.new([41u64, 1u64])
+    let before = std.perf.heap_allocs()
+    let total = Shared.with(s, { v => v[0] + v[1] })
+    assert std.perf.heap_allocs() == before
+    assert total == 42
     Shared.release(move s)
 }
 
-test "contract SHR-2: share returns another handle of the same value [pending]" {
-    let s = Shared.new(1u64)
-    assert share_is_pending(s)
+test "contract SHR-2: share returns another handle of the same value" {
+    let s = Shared.new([1u64, 2u64])
+    let .Ok(t) = Shared.share(s) else { assert false; return }
+    assert handles(s) == 2
+    Shared.release(move s)
+    assert Shared.with(t, { v => v[1] }) == 2
+    Shared.release(move t)
 }
 
 test "contract SHR-3: release consumes a handle" {
     assert Shared.release(Shared.new(1u64)) == ()
 }
 
-test "contract CHK-1: split makes disjoint parts that cover the buffer [pending]" {
-    assert split_is_pending([1u64, 2u64, 3u64], 2)
+test "contract CHK-1: split makes disjoint parts that cover the buffer" {
+    let .Ok(c) = Chunked.split(numbers(1, 5), 3) else { assert false; return }
+    assert [(part.index, part.offset, part.items.clone()) for part in takes(mut c, 3)] == [(0, 0, [1, 2]), (1, 2, [3, 4]), (2, 4, [5])]
+    Chunked.release(move c)
 }
 
-test "contract CHK-2: take hands out the parts in order and then fails with AllIssued [pending]" {
-    let c = chunked()
-    assert Chunked.take(mut c) is .Err(.NotImplemented)
-    let Chunked { id } = move c
+test "contract CHK-2: take hands out the parts in order and then fails with AllIssued" {
+    let .Ok(c) = Chunked.split(numbers(1, 3), 2) else { assert false; return }
+    let parts = takes(mut c, 2)
+    assert [part.index for part in parts] == [0, 1]
+    assert Chunked.take(mut c) is .Err(.AllIssued)
+    for part in move parts { assert refused_part(mut c, move part) is .None }
+    assert Chunked.take(mut c) is .Err(.AllIssued)
+    assert whole(move c) == .Ok([1, 2, 3])
 }
 
-test "contract CHK-3: join puts a part back and refuses a foreign part with the part returned [pending]" {
-    let c = chunked()
-    assert (Chunked.join(mut c, part()) is .Err(r) && r.error == ChunkError.NotImplemented && r.value.items.len() == 2)
-    let Chunked { id } = move c
+test "contract CHK-3: join puts a part back and refuses a foreign part with the part returned" {
+    let .Ok(c) = Chunked.split(numbers(1, 4), 2) else { assert false; return }
+    let .Ok(other) = Chunked.split(numbers(5, 4), 2) else { assert false; return }
+    let .Ok(foreign) = Chunked.take(mut other) else { assert false; return }
+    let .Ok(part) = Chunked.take(mut c) else { assert false; return }
+    let twin = part.clone()
+    let longer = part.clone()
+    longer.items.push(9)
+    let moved = Chunk { offset: 2, ..part.clone() }
+    assert refused_part(mut c, move foreign) == .Some((.ForeignPart, [5, 6]))
+    assert refused_part(mut c, move longer) == .Some((.ForeignPart, [1, 2, 9]))
+    assert refused_part(mut c, move moved) == .Some((.ForeignPart, [1, 2]))
+    assert refused_part(mut c, move part) is .None
+    assert refused_part(mut c, move twin) == .Some((.ForeignPart, [1, 2]))
+    assert whole(move c) == .Ok([1, 2, 3, 4])
+    Chunked.release(move other)
 }
 
-test "contract CHK-4: finish returns the buffer in order and refuses with the chunked value returned [pending]" {
-    assert finish_is_pending(chunked())
+test "contract CHK-4: finish returns the buffer in order and refuses with the chunked value returned" {
+    let .Ok(c) = Chunked.split(numbers(1, 5), 4) else { assert false; return }
+    let parts = takes(mut c, 3)
+    match move Chunked.finish(move c) {
+        .Ok(_) => { assert false },
+        .Err(Refused { value: back, error }) => {
+            assert error == ChunkError.Outstanding
+            parts.reverse()
+            for part in move parts { assert refused_part(mut back, move part) is .None }
+            assert whole(move back) == .Ok([1, 2, 3, 4, 5])
+        },
+    }
 }
 
-test "contract CHK-5: split refuses zero parts and more parts than elements with the buffer returned [pending]" {
-    assert split_is_pending([1u64, 2u64, 3u64], 0)
+test "contract CHK-5: split refuses zero parts and more parts than elements with the buffer returned" {
+    assert refused_split([1, 2, 3], 0) == .Some((.InvalidParts, [1, 2, 3]))
+    assert refused_split([1, 2, 3], 4) == .Some((.InvalidParts, [1, 2, 3]))
+    assert refused_split([], 1) == .Some((.InvalidParts, []))
+}
+
+test "contract CHK-6: release gives up the buffer when a part is lost" {
+    let .Ok(c) = Chunked.split(numbers(1, 4), 2) else { assert false; return }
+    assert takes(mut c, 1).len() == 1
+    assert Chunked.release(move c) == ()
 }
 
 test "contract EVT-1: the sequence number of a record increases by one for each event [pending]" {

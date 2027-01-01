@@ -1,0 +1,35 @@
+namespace bench
+
+priv fn ran(run: (mut std.perf.Bencher) -> u64) -> bool {
+    let b = std.perf.Bencher.new("sharing")
+    run(mut b) > 0u64
+}
+
+test "each sharing benchmark reads the value that came through the mailbox" {
+    assert ran({ mut b => copied(mut b, 64) })
+    assert ran({ mut b => moved(mut b, 64) })
+    assert ran({ mut b => shared(mut b, 64) })
+    assert ran({ mut b => chunked(mut b, words(64), { n => n.black_box() }) })
+    assert ran({ mut b => copied_parts(mut b, 64) })
+    assert ran({ mut b => chunked(mut b, table(8), { row => last(row) }) })
+    assert ran({ mut b => copied_rows(mut b, 8) })
+}
+
+test "a buffer that goes through the workers in parts comes back in order" {
+    let mailbox = std.sync.Channel.new<actors4blood.Chunk<u64>>(1)
+    defer std.sync.Channel.release(move mailbox)
+    assert rejoined(mailbox, words(80)) == words(80)
+}
+
+test "a buffer without elements comes back empty" {
+    let mailbox = std.sync.Channel.new<actors4blood.Chunk<u64>>(1)
+    defer std.sync.Channel.release(move mailbox)
+    assert rejoined(mailbox, words(0)) == words(0)
+}
+
+test "a full mailbox gives the message back" {
+    let mailbox = std.sync.Channel.new<u64>(1)
+    defer std.sync.Channel.release(move mailbox)
+    assert mailbox.try_send(1u64).is_ok()
+    assert pass(mailbox, 2u64) == .Some(2)
+}
