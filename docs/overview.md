@@ -36,4 +36,4 @@ Design rules:
 - Only `main` in an example or a program provides real effect handlers. Library code declares `needs` and `fails`.
 - A trap ends the process. Supervision covers declared errors only.
 
-See [PRD.md](PRD.md) and [adr/0001-core-runtime.md](adr/0001-core-runtime.md).
+See [PRD.md](PRD.md), [contracts.md](contracts.md) and [adr/0001-core-runtime.md](adr/0001-core-runtime.md).

@@ -1,0 +1,39 @@
+namespace actors4blood
+
+@derive(Copy, Eq, Show)
+pub enum SharingError { CountOverflow, NotImplemented }
+
+@derive(Copy, Eq, Show)
+pub enum ChunkError { InvalidParts, AllIssued, ForeignPart, Outstanding, NotImplemented }
+
+pub linear struct Shared<T> { priv value: T }
+
+pub linear struct Chunked<T> { priv id: u64 }
+
+pub struct Chunk<T> { priv owner: u64, index: u64, offset: u64, items: Vec<T> }
+
+pub struct Refused<V> { value: V, error: ChunkError }
+
+pub fn Shared.new<T>(move value: T) -> Shared<T> { Shared { value } }
+
+pub fn Shared.share<T>(s: Shared<T>) -> Result<Shared<T>, SharingError> { .Err(.NotImplemented) }
+
+pub fn Shared.with<T, R>(s: Shared<T>, f: T -> R) -> R { f(s.value) }
+
+pub fn Shared.release<T>(move s: Shared<T>) -> () {
+    let Shared { value } = move s
+}
+
+pub fn Chunked.split<T>(move buf: Vec<T>, parts: u64) -> Result<Chunked<T>, Refused<Vec<T>>> {
+    .Err(Refused { value: buf, error: .NotImplemented })
+}
+
+pub fn Chunked.take<T>(mut c: Chunked<T>) -> Result<Chunk<T>, ChunkError> { .Err(.NotImplemented) }
+
+pub fn Chunked.join<T>(mut c: Chunked<T>, move part: Chunk<T>) -> Result<(), Refused<Chunk<T>>> {
+    .Err(Refused { value: part, error: .NotImplemented })
+}
+
+pub fn Chunked.finish<T>(move c: Chunked<T>) -> Result<Vec<T>, Refused<Chunked<T>>> {
+    .Err(Refused { value: c, error: .NotImplemented })
+}

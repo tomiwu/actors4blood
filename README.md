@@ -2,7 +2,7 @@
 
 actors4blood is an actor library for the [Blood](https://blood-lang.org) programming language.
 
-Status: in development. There is no release yet. See [docs/PRD.md](docs/PRD.md) for the plan and [docs/overview.md](docs/overview.md) for the design.
+Status: in development. There is no release yet. See [docs/PRD.md](docs/PRD.md) for the plan, [docs/overview.md](docs/overview.md) for the design and [docs/contracts.md](docs/contracts.md) for the package contracts.
 
 ## Goals
 

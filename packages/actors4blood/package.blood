@@ -2,5 +2,5 @@ Package {
     name: "actors4blood"
     version: "0.1.0"
     src: "src"
-    caps: []
+    caps: [.Scheduler]
 }

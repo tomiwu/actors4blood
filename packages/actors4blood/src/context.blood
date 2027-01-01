@@ -1,0 +1,11 @@
+namespace actors4blood
+
+pub const DEFAULT_CONTEXT: str = "default"
+pub const BLOCKING_CONTEXT: str = "blocking"
+pub const MAX_WORKERS: u64 = 253
+
+@derive(Copy, Eq, Show)
+pub enum ContextKind { Default, Blocking }
+
+@derive(Eq, Show)
+pub struct ContextSpec { name: str, kind: ContextKind, workers: u64 }

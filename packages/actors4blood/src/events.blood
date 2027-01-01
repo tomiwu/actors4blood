@@ -1,0 +1,28 @@
+namespace actors4blood
+
+@derive(Copy, Eq, Show)
+pub enum StopReason { Requested, Directive, RestartLimit, InitFailed, Shutdown }
+
+@derive(Eq, Show)
+pub enum Event {
+    Spawned { actor: ActorId, name: str, context: str }
+    Enqueued { actor: ActorId, depth: u64 }
+    Rejected { actor: ActorId, reason: RejectReason }
+    Handled { actor: ActorId }
+    Failed { actor: ActorId, error: ActorError, directive: Directive }
+    Restarted { actor: ActorId, count: u64 }
+    Escalated { actor: ActorId, error: ActorError }
+    DeadLetter { actor: ActorId }
+    Stopped { actor: ActorId, reason: StopReason }
+}
+
+@derive(Eq, Show)
+pub struct EventRecord { seq: u64, event: Event }
+
+pub shareable service EventSink default EventSink.Discard {
+    fn record(record: EventRecord);
+}
+
+pub layer EventSink.Discard: EventSink {
+    fn record(record: EventRecord) { }
+}

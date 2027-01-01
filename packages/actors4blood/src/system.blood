@@ -1,0 +1,28 @@
+namespace actors4blood
+
+pub struct SystemConfig { contexts: Vec<ContextSpec> }
+
+pub linear struct System { priv id: u64 }
+
+@derive(Copy, Eq, Show)
+pub struct ShutdownReport { stopped: u64, dead_letters: u64 }
+
+pub fn SystemConfig.standard(workers: u64, blocking_workers: u64) -> SystemConfig {
+    SystemConfig { contexts: [
+        ContextSpec { name: DEFAULT_CONTEXT.clone(), kind: .Default, workers },
+        ContextSpec { name: BLOCKING_CONTEXT.clone(), kind: .Blocking, workers: blocking_workers },
+    ] }
+}
+
+pub fn System.start(move config: SystemConfig) -> System needs { std.tasks.Tasks, EventSink } fails { SystemError } {
+    fail .NotImplemented
+}
+
+pub fn System.spawn<S, M>(mut sys: System, move spec: ActorSpec<S, M>) -> Ref<M> needs { EventSink } fails { SystemError } {
+    fail .NotImplemented
+}
+
+pub fn System.shutdown(move sys: System) -> ShutdownReport needs { std.tasks.Tasks, EventSink } fails { SystemError } {
+    let System { id } = move sys
+    fail .NotImplemented
+}

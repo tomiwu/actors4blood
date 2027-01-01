@@ -1,0 +1,278 @@
+namespace actors4blood
+
+priv fn on_init() -> Result<u64, ActorError> { .Ok(0) }
+
+priv fn on_handle(move state: u64, move msg: u64) -> Result<Next<u64>, ActorError> { .Ok(.Continue { state: state + msg }) }
+
+priv fn on_dead(move msg: u64) -> () { }
+
+priv fn spec() -> ActorSpec<u64, u64> { ActorSpec.new("probe", on_init, on_handle, on_dead) }
+
+priv fn target() -> Ref<u64> { Ref { id: ActorId { value: 1 } } }
+
+priv fn stopped_system() -> System { System { id: 0 } }
+
+priv fn record(seq: u64) -> EventRecord { EventRecord { seq, event: .Handled { actor: ActorId { value: 1 } } } }
+
+priv fn start_is_pending(move config: SystemConfig) -> bool needs { std.tasks.Tasks, EventSink } {
+    match try System.start(move config) {
+        .Err(e) => e == SystemError.NotImplemented,
+        .Ok(sys) => { let System { id } = move sys; false },
+    }
+}
+
+priv fn spawn_is_pending(move spec: ActorSpec<u64, u64>) -> bool needs { EventSink } {
+    let sys = stopped_system()
+    let pending = match try System.spawn(mut sys, move spec) { .Err(e) => e == SystemError.NotImplemented, .Ok(r) => false }
+    let System { id } = move sys
+    pending
+}
+
+priv fn shutdown_is_pending() -> bool needs { std.tasks.Tasks, EventSink } {
+    match try System.shutdown(move stopped_system()) { .Err(e) => e == SystemError.NotImplemented, .Ok(report) => false }
+}
+
+priv fn try_tell_is_pending() -> bool {
+    match Ref.try_tell(target(), 7u64) { .Err(r) => r.reason == RejectReason.NotImplemented && r.msg == 7u64, .Ok(_) => false }
+}
+
+priv fn tell_is_pending() -> bool {
+    match Ref.tell(target(), 7u64) { .Err(r) => r.reason == RejectReason.NotImplemented && r.msg == 7u64, .Ok(_) => false }
+}
+
+priv fn ask_is_pending() -> bool needs { std.tasks.Tasks } {
+    match Ref.ask<u64, u64>(target(), { move r => { Reply.cancel(move r); 1u64 } }, 10) {
+        .Err(.Unanswered { error }) => error == AskError.NotImplemented,
+        _ => false,
+    }
+}
+
+priv fn send_is_pending() -> bool {
+    match Reply.send<u64>(Reply { id: 0 }, 5u64) { .Err(r) => r.msg == 5u64 && r.reason == RejectReason.NotImplemented, .Ok(_) => false }
+}
+
+priv fn split_is_pending(move buf: Vec<u64>, parts: u64) -> bool {
+    match Chunked.split(move buf, parts) {
+        .Err(r) => r.error == ChunkError.NotImplemented && r.value.len() == 3,
+        .Ok(c) => { let Chunked { id } = move c; false },
+    }
+}
+
+priv fn share_is_pending(move s: Shared<u64>) -> bool {
+    let pending = match Shared.share(s) { .Err(e) => e == SharingError.NotImplemented, .Ok(t) => { Shared.release(move t); false } }
+    Shared.release(move s)
+    pending
+}
+
+priv fn finish_is_pending(move c: Chunked<u64>) -> bool {
+    match Chunked.finish(move c) {
+        .Err(Refused { value, error }) => { let Chunked { id } = move value; error == ChunkError.NotImplemented },
+        .Ok(v) => false,
+    }
+}
+
+priv fn chunked() -> Chunked<u64> { Chunked { id: 1 } }
+
+priv fn part() -> Chunk<u64> { Chunk { owner: 1, index: 0, offset: 0, items: [1u64, 2u64] } }
+
+test "contract CTX-1: the standard configuration has one default and one blocking context" {
+    let c = SystemConfig.standard(4, 2)
+    assert c.contexts.len() == 2
+    assert c.contexts[0] == ContextSpec { name: DEFAULT_CONTEXT.clone(), kind: .Default, workers: 4 }
+    assert c.contexts[1] == ContextSpec { name: BLOCKING_CONTEXT.clone(), kind: .Blocking, workers: 2 }
+}
+
+test "contract CTX-2: start refuses an invalid configuration [pending]" {
+    provide { std.tasks.Tasks.Deterministic, EventSink.Discard } {
+        assert start_is_pending(SystemConfig { contexts: [] })
+    }
+}
+
+test "contract CTX-3: spawn on an unknown context fails with UnknownContext [pending]" {
+    provide { EventSink.Discard } { assert spawn_is_pending(spec()) }
+}
+
+test "contract SYS-1: start returns a running system [pending]" {
+    provide { std.tasks.Tasks.Deterministic, EventSink.Discard } { assert start_is_pending(SystemConfig.standard(1, 1)) }
+}
+
+test "contract SYS-2: spawn runs init once and reports a failed init [pending]" {
+    provide { EventSink.Discard } { assert spawn_is_pending(spec()) }
+}
+
+test "contract SYS-3: shutdown stops every actor and reports the dead letters [pending]" {
+    provide { std.tasks.Tasks.Deterministic, EventSink.Discard } { assert shutdown_is_pending() }
+}
+
+test "contract SYS-4: a ref of a stopped system rejects with Stopped [pending]" {
+    assert try_tell_is_pending()
+}
+
+test "contract ACT-1: a new spec uses the default context, capacity 256 and stopping supervision" {
+    let s = spec()
+    assert s.context == DEFAULT_CONTEXT
+    assert s.capacity == 256
+    assert (s.supervision.decide)(ActorError { reason: "x" }) == Directive.Stop
+}
+
+test "contract ACT-2: a handler sees the messages of its mailbox one at a time in order [pending]" {
+    provide { EventSink.Discard } { assert spawn_is_pending(spec()) }
+}
+
+test "contract ACT-3: a handler error goes to supervision [pending]" {
+    provide { EventSink.Discard } { assert spawn_is_pending(spec()) }
+}
+
+test "contract ACT-4: Next.Stop stops the actor with reason Requested [pending]" {
+    provide { EventSink.Discard } { assert spawn_is_pending(spec()) }
+}
+
+test "contract REF-1: a ref keeps its actor id when it is copied" {
+    let r = target()
+    let copy = r
+    assert Ref.id(r) == Ref.id(copy)
+}
+
+test "contract REF-2: every spawned actor gets its own id [pending]" {
+    provide { EventSink.Discard } { assert spawn_is_pending(spec()) }
+}
+
+test "contract MBX-1: the default mailbox capacity is 256" {
+    assert DEFAULT_MAILBOX_CAPACITY == 256
+}
+
+test "contract MBX-2: a capacity of zero is refused at spawn [pending]" {
+    provide { EventSink.Discard } { assert spawn_is_pending(spec()) }
+}
+
+test "contract MBX-3: messages of one sender arrive in send order [pending]" {
+    assert try_tell_is_pending()
+}
+
+test "contract MBX-4: try_tell on a full mailbox returns the message with reason Full [pending]" {
+    assert try_tell_is_pending()
+}
+
+test "contract MBX-5: tell on a full mailbox waits for space and returns the message when the actor stops [pending]" {
+    assert tell_is_pending()
+}
+
+test "contract MBX-6: an accepted message is handled once or dead-lettered once [pending]" {
+    assert try_tell_is_pending()
+}
+
+test "contract RPL-1: a reply ends with send or cancel" {
+    assert Reply.cancel<u64>(Reply { id: 0 }) == ()
+}
+
+test "contract RPL-2: ask returns the value that the actor sends [pending]" {
+    provide { std.tasks.Tasks.Deterministic } { assert ask_is_pending() }
+}
+
+test "contract RPL-3: ask fails with Timeout and a late reply returns its value [pending]" {
+    provide { std.tasks.Tasks.Deterministic } { assert ask_is_pending() && send_is_pending() }
+}
+
+test "contract RPL-4: cancel makes ask fail with Abandoned [pending]" {
+    provide { std.tasks.Tasks.Deterministic } { assert ask_is_pending() }
+}
+
+test "contract RPL-5: ask on a full mailbox returns the message and does not wait [pending]" {
+    provide { std.tasks.Tasks.Deterministic } { assert ask_is_pending() }
+}
+
+test "contract SUP-1: stopping decides Stop for every error" {
+    assert (Supervision.stopping().decide)(ActorError { reason: "x" }) == Directive.Stop
+}
+
+test "contract SUP-2: restarting decides Restart and keeps its limit" {
+    let s = Supervision.restarting(RestartLimit { max: 3, window_ms: 1000 })
+    assert (s.decide)(ActorError { reason: "x" }) == Directive.Restart
+    assert s.limit == RestartLimit { max: 3, window_ms: 1000 }
+}
+
+test "contract SUP-3: escalating decides Escalate for every error" {
+    assert (Supervision.escalating().decide)(ActorError { reason: "x" }) == Directive.Escalate
+}
+
+test "contract SUP-4: a restart runs init again and keeps the mailbox [pending]" {
+    provide { EventSink.Discard } { assert spawn_is_pending(spec()) }
+}
+
+test "contract SUP-5: more restarts than the limit in the window escalate [pending]" {
+    provide { EventSink.Discard } { assert spawn_is_pending(spec()) }
+}
+
+test "contract SUP-6: escalate stops the actor and emits Escalated [pending]" {
+    provide { EventSink.Discard } { assert spawn_is_pending(spec()) }
+}
+
+test "contract SUP-7: stop dead-letters each pending message once and cancels its reply [pending]" {
+    provide { EventSink.Discard } { assert spawn_is_pending(spec()) }
+}
+
+test "contract SHR-1: with reads the shared value without a copy" {
+    let s = Shared.new(41u64)
+    assert Shared.with(s, { v => v + 1 }) == 42
+    Shared.release(move s)
+}
+
+test "contract SHR-2: share returns another handle of the same value [pending]" {
+    let s = Shared.new(1u64)
+    assert share_is_pending(s)
+}
+
+test "contract SHR-3: release consumes a handle" {
+    assert Shared.release(Shared.new(1u64)) == ()
+}
+
+test "contract CHK-1: split makes disjoint parts that cover the buffer [pending]" {
+    assert split_is_pending([1u64, 2u64, 3u64], 2)
+}
+
+test "contract CHK-2: take hands out the parts in order and then fails with AllIssued [pending]" {
+    let c = chunked()
+    assert Chunked.take(mut c) is .Err(.NotImplemented)
+    let Chunked { id } = move c
+}
+
+test "contract CHK-3: join puts a part back and refuses a foreign part with the part returned [pending]" {
+    let c = chunked()
+    assert (Chunked.join(mut c, part()) is .Err(r) && r.value.items.len() == 2)
+    let Chunked { id } = move c
+}
+
+test "contract CHK-4: finish returns the buffer in order and refuses with the chunked value returned [pending]" {
+    assert finish_is_pending(chunked())
+}
+
+test "contract CHK-5: split refuses zero parts and more parts than elements with the buffer returned [pending]" {
+    assert split_is_pending([1u64, 2u64, 3u64], 0)
+}
+
+test "contract EVT-1: the sequence number of a record increases by one for each event [pending]" {
+    provide { std.tasks.Tasks.Deterministic, EventSink.Discard } { assert start_is_pending(SystemConfig.standard(1, 1)) }
+}
+
+test "contract EVT-2: the events of one actor start with Spawned and end with Stopped [pending]" {
+    provide { EventSink.Discard } { assert spawn_is_pending(spec()) }
+}
+
+test "contract EVT-3: the default sink discards every record" {
+    provide { EventSink.Discard } { assert EventSink.record(record(1)) == () }
+}
+
+test "contract COD-1: the JSON codec decodes what it encodes [pending]" {
+    assert Codec.encode(JsonCodec { pretty: false }, 1u64) is .Err(.NotImplemented)
+}
+
+test "contract COD-2: decode of malformed bytes fails with Malformed [pending]" {
+    let decoded: Result<u64, CodecError> = Codec.decode(JsonCodec { pretty: false }, std.bytes.of_str("{"))
+    assert decoded is .Err(.NotImplemented)
+}
+
+test "contract COD-3: encode borrows the message and decode returns an owned value [pending]" {
+    let msg = 3u64
+    assert Codec.encode(JsonCodec { pretty: false }, msg) is .Err(.NotImplemented)
+    assert msg == 3
+}

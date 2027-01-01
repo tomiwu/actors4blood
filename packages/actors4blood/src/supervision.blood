@@ -1,0 +1,21 @@
+namespace actors4blood
+
+@derive(Copy, Eq, Show)
+pub enum Directive { Restart, Stop, Escalate }
+
+@derive(Copy, Eq, Show)
+pub struct RestartLimit { max: u64, window_ms: u64 }
+
+pub struct Supervision { decide: fn(ActorError) -> Directive, limit: RestartLimit }
+
+priv fn stop_always(e: ActorError) -> Directive { .Stop }
+
+priv fn restart_always(e: ActorError) -> Directive { .Restart }
+
+priv fn escalate_always(e: ActorError) -> Directive { .Escalate }
+
+pub fn Supervision.stopping() -> Supervision { Supervision { decide: stop_always, limit: RestartLimit { max: 0, window_ms: 0 } } }
+
+pub fn Supervision.restarting(limit: RestartLimit) -> Supervision { Supervision { decide: restart_always, limit } }
+
+pub fn Supervision.escalating() -> Supervision { Supervision { decide: escalate_always, limit: RestartLimit { max: 0, window_ms: 0 } } }

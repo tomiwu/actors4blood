@@ -1,0 +1,19 @@
+namespace actors4blood
+
+@derive(Copy, Eq, Show)
+pub enum ConfigFault { NoDefaultContext, DuplicateContext, ZeroWorkers, TooManyWorkers, ZeroCapacity }
+
+@derive(Eq, Show)
+pub enum SystemError {
+    InvalidConfig { fault: ConfigFault }
+    UnknownContext
+    InitFailed { reason: str }
+    WorkerFailed
+    NotImplemented
+}
+
+@derive(Eq, Show)
+pub struct ActorError { reason: str }
+
+@derive(Copy, Eq, Show)
+pub enum AskError { Timeout, Abandoned, NotImplemented }

@@ -1,0 +1,25 @@
+namespace actors4blood_testkit
+
+@derive(Copy, Eq, Show)
+pub enum TestkitError { Timeout, Unexpected, NotImplemented }
+
+pub linear struct Probe<M> { priv target: actors4blood.Ref<M> }
+
+pub fn Probe.spawn<M>(mut sys: actors4blood.System) -> Result<Probe<M>, TestkitError> needs { actors4blood.EventSink } {
+    .Err(.NotImplemented)
+}
+
+pub fn Probe.target<M>(p: Probe<M>) -> actors4blood.Ref<M> { p.target }
+
+pub fn Probe.expect<M>(mut p: Probe<M>, timeout_ms: u64) -> Result<M, TestkitError> needs { std.tasks.Tasks } {
+    .Err(.NotImplemented)
+}
+
+pub fn Probe.expect_silence<M>(mut p: Probe<M>, within_ms: u64) -> Result<(), TestkitError> needs { std.tasks.Tasks } {
+    .Err(.NotImplemented)
+}
+
+pub fn Probe.close<M>(move p: Probe<M>) -> Result<Vec<M>, TestkitError> {
+    let Probe { target } = move p
+    .Err(.NotImplemented)
+}

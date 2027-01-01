@@ -1,0 +1,8 @@
+namespace actors4blood_testkit
+
+@derive(Copy, Eq, Show)
+pub struct IdleReport { handled: u64 }
+
+pub fn run_until_idle(mut sys: actors4blood.System) -> Result<IdleReport, TestkitError> needs { std.tasks.Tasks } {
+    .Err(.NotImplemented)
+}

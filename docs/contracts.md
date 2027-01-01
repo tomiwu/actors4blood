@@ -1,0 +1,482 @@
+# Package contracts
+
+Status: v0.1 contracts, issue #17. The Blood stubs in `packages/*/src` compile against these signatures. Each implementation issue (#3 to #11) makes the contract tests of its module pass.
+
+## 1. How to read this document
+
+- Each public item has a purpose, a signature, preconditions, postconditions and ownership rules.
+- A signature block is a fenced `blood` block. `scripts/check_contracts.py` compares these blocks with the `pub` items in the source. The check fails when an item is missing, or when an item differs.
+- Each rule has an ID, for example **MBX-4**. The contract test of a rule is named `contract MBX-4: ...` in a `*_contract_tests.blood` file of the same package. The check fails when a rule has no test, or when a test names no rule.
+- A struct or an enum is shown with its public fields and variants. A `priv` field is an implementation detail and is not part of the contract.
+- The variant `NotImplemented` of an error enum is a stub marker. Each stub returns it. The implementation issue of the module removes it. It is not part of the contract.
+- Every public function has an explicit result type (coding standard 18).
+- Declared errors are values of the `fails` row or of a `Result`. A trap is not a declared error. A trap ends the process.
+- A signature change after this issue needs an ADR (section 8).
+
+## 2. Conventions for all packages
+
+- A message moves from the sender to the actor. The sender cannot use it after the send. The library does not copy a message or a buffer. It copies only when a function name or a contract says so.
+- A message that the library cannot deliver returns to the caller inside the error (`Rejected<M>`, `Refused<V>`, `AskFailure<M>`). A value is never dropped silently.
+- A library function declares its effects with `needs`. Only `main` of a program or an example provides real handlers. A test provides only fake handlers (`std.tasks.Tasks.Deterministic`, `EventSink.Discard`, `EventLog.Memory`).
+- A handler does not block. Slow work goes to the blocking context and comes back as a message (coding standard 23).
+- In v0.1 a handler is a function value (`fn`). A stored `fn` carries no `needs`. An actor that needs a service gets the result through a message. Open item: an ADR can add a handler with services before v0.2.
+- `std.tasks.Tasks` needs the capability `.Scheduler`. Both v0.1 packages declare `caps: [.Scheduler]`. A user grants `.Scheduler` in `Dep { caps }`. A user of the testkit also adds a `Grant` for the core package (see `scripts/consumers.sh`).
+- Blood 0.0.30 limits: a trap ends the process (upstream #3113); about 253 waiting tasks exist (upstream #1881); there is no typed select (#1884); the type depth limit is 64 (#10050).
+
+## 3. Package `packages/actors4blood`
+
+Core package. Namespace `actors4blood`. Version 0.1.0.
+
+### 3.1 Errors (`errors.blood`)
+
+```blood
+pub enum ConfigFault { NoDefaultContext, DuplicateContext, ZeroWorkers, TooManyWorkers, ZeroCapacity }
+
+pub enum SystemError {
+    InvalidConfig { fault: ConfigFault }
+    UnknownContext
+    InitFailed { reason: str }
+    WorkerFailed
+    NotImplemented
+}
+
+pub struct ActorError { reason: str }
+
+pub enum AskError { Timeout, Abandoned, NotImplemented }
+```
+
+| Item | Purpose | Conditions | Ownership |
+|---|---|---|---|
+| `ConfigFault` | Names why a configuration or a spec is refused. | `ZeroCapacity` is for a mailbox capacity of 0. | Copy. |
+| `SystemError` | The declared errors of `System`. | `WorkerFailed`: a worker task ended with a declared error during shutdown. | Owns its `str`. |
+| `ActorError` | The declared error of a handler or an `init`. | `reason` is text for people and events. It holds no message content. | Owns its `str`. |
+| `AskError` | Why an ask that the actor accepted has no answer. | `Timeout`: no reply in time. `Abandoned`: the reply was cancelled. | Copy. |
+
+### 3.2 Execution contexts (`context.blood`)
+
+```blood
+pub const DEFAULT_CONTEXT: str = "default"
+pub const BLOCKING_CONTEXT: str = "blocking"
+pub const MAX_WORKERS: u64 = 253
+
+pub enum ContextKind { Default, Blocking }
+
+pub struct ContextSpec { name: str, kind: ContextKind, workers: u64 }
+```
+
+| Item | Purpose | Conditions | Ownership |
+|---|---|---|---|
+| `DEFAULT_CONTEXT`, `BLOCKING_CONTEXT` | Names of the two standard contexts. | None. | Static text. |
+| `MAX_WORKERS` | Maximum of all workers of a system. It is below the limit of about 253 waiting tasks. | None. | Constant. |
+| `ContextKind` | `Default` runs actors. `Blocking` runs slow work. | None. | Copy. |
+| `ContextSpec` | One named group of worker tasks. | `workers` is at least 1. The name is unique in a system. | Owns its name. |
+
+- **CTX-1** `SystemConfig.standard(w, b)` returns two contexts: `default` of kind `Default` with `w` workers, and `blocking` of kind `Blocking` with `b` workers, in this order.
+- **CTX-2** `System.start` refuses an invalid configuration with `InvalidConfig { fault }`: no `Default` context (`NoDefaultContext`), two contexts with one name (`DuplicateContext`), a context with 0 workers (`ZeroWorkers`), or more than `MAX_WORKERS` workers in total (`TooManyWorkers`).
+- **CTX-3** `System.spawn` with a context name that the configuration does not have fails with `UnknownContext`.
+
+### 3.3 Actors (`actor.blood`)
+
+```blood
+pub struct ActorId { value: u64 }
+
+pub enum Next<S> { Continue { state: S }, Stop }
+
+pub struct ActorSpec<S, M> {
+    name: str
+    context: str
+    capacity: u64
+    supervision: Supervision
+    init: fn() -> Result<S, ActorError>
+    handle: fn(move S, move M) -> Result<Next<S>, ActorError>
+    dead_letter: fn(move M) -> ()
+}
+
+pub fn ActorSpec.new<S, M>(
+    move name: str,
+    init: fn() -> Result<S, ActorError>,
+    handle: fn(move S, move M) -> Result<Next<S>, ActorError>,
+    dead_letter: fn(move M) -> (),
+) -> ActorSpec<S, M>
+```
+
+| Item | Purpose | Conditions | Ownership |
+|---|---|---|---|
+| `ActorId` | The identity of an actor in one system. | Unique in its system. | Copy. |
+| `Next<S>` | The result of a handler call: keep running with the new state, or stop. | `Stop` gives up the state. The handler must consume the state first. | Moves the state. |
+| `ActorSpec<S, M>` | Everything that `System.spawn` needs. | `capacity` is at least 1. `context` names a context of the system. | Owns its fields. `spawn` takes it by move. |
+| `ActorSpec.new` | Builds a spec with the default context, capacity 256 and `Supervision.stopping()`. | None. It cannot fail. | Moves `name`. |
+
+- `init` builds the first state and the state after a restart. `handle(state, msg)` takes both by move and returns the next state. `dead_letter(msg)` takes each message that the actor cannot handle. It must end every `Reply` inside the message with `Reply.cancel` (**SUP-7**).
+- **ACT-1** `ActorSpec.new` sets `context` to `default`, `capacity` to 256 and `supervision` to `Supervision.stopping()`.
+- **ACT-2** An actor handles one message at a time, in mailbox order. An actor is pinned to one worker, so two handlers of one actor never run together.
+- **ACT-3** A handler that returns `Err(ActorError)` is a declared error. `Supervision.decide` picks the `Directive` (section 3.7).
+- **ACT-4** A handler that returns `Next.Stop` stops the actor with `StopReason.Requested`. The actor then follows **SUP-7**.
+
+### 3.4 Mailbox (`mailbox.blood`)
+
+```blood
+pub const DEFAULT_MAILBOX_CAPACITY: u64 = 256
+
+pub enum RejectReason { Full, Stopped, Gone, NotImplemented }
+
+pub struct Rejected<M> { msg: M, reason: RejectReason }
+```
+
+| Item | Purpose | Conditions | Ownership |
+|---|---|---|---|
+| `DEFAULT_MAILBOX_CAPACITY` | The capacity of a mailbox when the spec does not change it. | Value 256. | Constant. |
+| `RejectReason` | Why a value did not go in. `Full`: no space. `Stopped`: the actor has stopped. `Gone`: the asker no longer waits. | None. | Copy. |
+| `Rejected<M>` | A value that was not delivered, with the reason. | The value is the same value that the caller gave. | Returns the ownership of `msg` to the caller. |
+
+- **MBX-1** The default capacity is 256.
+- **MBX-2** `System.spawn` refuses a spec with `capacity` 0: `InvalidConfig { fault: ZeroCapacity }`.
+- **MBX-3** Messages of one sender to one actor are handled in send order.
+- **MBX-4** `try_tell` on a full mailbox does not wait. It returns `Err(Rejected { msg, reason: Full })` with the same message. It emits `Event.Rejected`.
+- **MBX-5** `tell` on a full mailbox waits until there is space. It returns `Err(Rejected { msg, reason: Stopped })` when the actor stops before it has space. Do not call `tell` in a handler, because the wait blocks the worker.
+- **MBX-6** A message that a send accepted is handled exactly once, or passed to `dead_letter` exactly once. No message is lost silently.
+
+### 3.5 Refs and replies (`refs.blood`)
+
+```blood
+pub struct Ref<M> { priv id: ActorId }
+
+pub linear struct Reply<R> { priv id: u64 }
+
+pub enum AskFailure<M> { NotSent { msg: M, reason: RejectReason }, Unanswered { error: AskError } }
+
+pub fn Ref.id<M>(r: Ref<M>) -> ActorId
+
+pub fn Ref.tell<M>(r: Ref<M>, move msg: M) -> Result<(), Rejected<M>>
+
+pub fn Ref.try_tell<M>(r: Ref<M>, move msg: M) -> Result<(), Rejected<M>>
+
+pub fn Ref.ask<M, R>(r: Ref<M>, make: (move Reply<R>) -> M, timeout_ms: u64) -> Result<R, AskFailure<M>> needs { std.tasks.Tasks }
+
+pub fn Reply.send<R>(move r: Reply<R>, move value: R) -> Result<(), Rejected<R>>
+
+pub fn Reply.cancel<R>(move r: Reply<R>) -> ()
+```
+
+| Item | Purpose | Preconditions and postconditions | Ownership |
+|---|---|---|---|
+| `Ref<M>` | A typed handle that sends messages to one actor. | Valid after the actor stops. A send then returns `Stopped`. | Copy. A copy is cheap and has the same target. |
+| `Reply<R>` | The one answer of an ask. | Ends with `Reply.send` or `Reply.cancel`, exactly once. | Linear. |
+| `AskFailure<M>` | Why an ask has no value. `NotSent`: the message did not go in. `Unanswered`: it went in and no answer came. | `NotSent` returns the message, with its `Reply` inside. The caller must end that `Reply` with `Reply.cancel`. | Moves the message back. |
+| `Ref.id` | Gives the actor id. | None. | Borrows the ref. |
+| `Ref.tell` | Sends a message and waits for space. | `Ok(())`: the mailbox holds the message. `Err`: the message comes back. | Moves `msg`. |
+| `Ref.try_tell` | Sends a message and never waits. | As `tell`, with `Full` when there is no space. | Moves `msg`. |
+| `Ref.ask` | Sends a message that holds a `Reply` and waits for the answer. | `make` gets the `Reply` and returns the message. `timeout_ms` is the wait for the answer. The send never waits for space. | Moves the message and the reply. The answer `R` moves to the caller. |
+| `Reply.send` | Gives the answer. | `Ok(())`: the asker has the value. `Err`: the asker has stopped waiting, and the value comes back with `Gone`. | Moves the reply and the value. |
+| `Reply.cancel` | Ends the reply without a value. | The asker gets `Abandoned`. | Moves the reply. |
+
+- **REF-1** A copy of a `Ref` has the same `ActorId` and the same target.
+- **REF-2** Each spawned actor has its own `ActorId` in its system.
+- **SYS-4** After `System.shutdown`, every `Ref` of that system returns `Stopped`.
+- **RPL-1** The compiler accepts a `Reply` only when every path ends with `Reply.send` or `Reply.cancel` exactly once, also on an error path.
+- **RPL-2** `ask` returns the value that the actor gives to `Reply.send`.
+- **RPL-3** `ask` fails with `Unanswered { error: Timeout }` after `timeout_ms`. A late `Reply.send` then returns `Err(Rejected { msg: value, reason: Gone })`.
+- **RPL-4** `Reply.cancel`, and the cancel of the `dead_letter` function, make `ask` fail with `Unanswered { error: Abandoned }`.
+- **RPL-5** `ask` on a full mailbox does not wait. It returns `NotSent { msg, reason: Full }`.
+
+### 3.6 Systems (`system.blood`)
+
+```blood
+pub struct SystemConfig { contexts: Vec<ContextSpec> }
+
+pub linear struct System { priv id: u64 }
+
+pub struct ShutdownReport { stopped: u64, dead_letters: u64 }
+
+pub fn SystemConfig.standard(workers: u64, blocking_workers: u64) -> SystemConfig
+
+pub fn System.start(move config: SystemConfig) -> System needs { std.tasks.Tasks, EventSink } fails { SystemError }
+
+pub fn System.spawn<S, M>(mut sys: System, move spec: ActorSpec<S, M>) -> Ref<M> needs { EventSink } fails { SystemError }
+
+pub fn System.shutdown(move sys: System) -> ShutdownReport needs { std.tasks.Tasks, EventSink } fails { SystemError }
+```
+
+| Item | Purpose | Preconditions and postconditions | Ownership |
+|---|---|---|---|
+| `SystemConfig` | The contexts of a system. | See CTX-2. | Owns the contexts. |
+| `System` | A running set of workers and actors. | Ends with `System.shutdown`. | Linear. |
+| `ShutdownReport` | The result of a shutdown. | `stopped`: actors that the shutdown stopped. `dead_letters`: messages that went to a `dead_letter` function. | Copy. |
+| `SystemConfig.standard` | A valid configuration with the contexts `default` and `blocking`. | Pass at least 1 worker for each context. It cannot fail. | Returns a new value. |
+| `System.start` | Starts the workers of all contexts. | Post: the system is running. | Moves the config into the system. |
+| `System.spawn` | Starts an actor. | Pre: `spec.context` exists and `spec.capacity` is at least 1. Post: the actor has state from `init`. The returned `Ref` is valid. | Moves the spec. Borrows the system for the call. |
+| `System.shutdown` | Stops all actors and all workers. | Post: no worker runs. | Consumes the system. |
+
+- **SYS-1** `System.start` returns a running system for a valid configuration.
+- **SYS-2** `System.spawn` runs `init` once on the caller, before it returns. When `init` returns `Err(e)`, `spawn` fails with `InitFailed { reason }`, creates no actor and emits no event.
+- **SYS-3** `System.shutdown` closes every mailbox, stops every actor with `StopReason.Shutdown`, passes every pending message to its `dead_letter` function, waits for the workers and returns the counts.
+
+### 3.7 Supervision (`supervision.blood`)
+
+```blood
+pub enum Directive { Restart, Stop, Escalate }
+
+pub struct RestartLimit { max: u64, window_ms: u64 }
+
+pub struct Supervision { decide: fn(ActorError) -> Directive, limit: RestartLimit }
+
+pub fn Supervision.stopping() -> Supervision
+
+pub fn Supervision.restarting(limit: RestartLimit) -> Supervision
+
+pub fn Supervision.escalating() -> Supervision
+```
+
+| Item | Purpose | Conditions | Ownership |
+|---|---|---|---|
+| `Directive` | What happens to an actor after a declared error. | None. | Copy. |
+| `RestartLimit` | At most `max` restarts in `window_ms` milliseconds. | Used only with `Restart`. | Copy. |
+| `Supervision` | The rule of one actor: `decide` picks the directive for an error. | `decide` is pure. | Owns its limit. |
+| `Supervision.stopping` | Always `Stop`. | The limit is not used. | New value. |
+| `Supervision.restarting` | Always `Restart`, within the limit. | See SUP-5. | New value. |
+| `Supervision.escalating` | Always `Escalate`. | The limit is not used. | New value. |
+
+Rules for supervision:
+
+- Supervision handles declared errors only: an `Err(ActorError)` of `handle`. A trap ends the process. No code catches a trap, and no directive applies to it.
+- **SUP-1** `Supervision.stopping().decide` returns `Stop` for every error.
+- **SUP-2** `Supervision.restarting(limit).decide` returns `Restart` for every error, and the supervision keeps `limit`.
+- **SUP-3** `Supervision.escalating().decide` returns `Escalate` for every error.
+- **SUP-4** Restart: the runtime runs `init` again and the actor continues with the new state. The mailbox keeps its pending messages. The message that failed was moved into the handler, and the runtime does not see it again. The runtime emits `Failed` and then `Restarted { count }`. When `init` fails at a restart, the actor stops with `StopReason.InitFailed`.
+- **SUP-5** When an actor has more than `limit.max` restarts in `limit.window_ms`, the directive becomes `Escalate` and the actor follows **SUP-6**.
+- **SUP-6** Escalate: the actor stops like in **SUP-7** with `StopReason.Directive`, and the runtime emits `Escalated { actor, error }`. An observer of the event sink handles the escalation. There is no parent actor in v0.1.
+- **SUP-7** Stop: the runtime closes the mailbox, passes each pending message to `dead_letter` in mailbox order exactly once, and emits `DeadLetter` for each. The `dead_letter` function ends each `Reply` in its message with `Reply.cancel`, so each asker gets `Abandoned`. Then the runtime emits `Stopped { reason }`. Later sends return `Stopped`.
+
+### 3.8 Zero-copy sharing (`sharing.blood`)
+
+```blood
+pub enum SharingError { CountOverflow, NotImplemented }
+
+pub enum ChunkError { InvalidParts, AllIssued, ForeignPart, Outstanding, NotImplemented }
+
+pub linear struct Shared<T> { priv value: T }
+
+pub linear struct Chunked<T> { priv id: u64 }
+
+pub struct Chunk<T> { priv owner: u64, index: u64, offset: u64, items: Vec<T> }
+
+pub struct Refused<V> { value: V, error: ChunkError }
+
+pub fn Shared.new<T>(move value: T) -> Shared<T>
+
+pub fn Shared.share<T>(s: Shared<T>) -> Result<Shared<T>, SharingError>
+
+pub fn Shared.with<T, R>(s: Shared<T>, f: T -> R) -> R
+
+pub fn Shared.release<T>(move s: Shared<T>) -> ()
+
+pub fn Chunked.split<T>(move buf: Vec<T>, parts: u64) -> Result<Chunked<T>, Refused<Vec<T>>>
+
+pub fn Chunked.take<T>(mut c: Chunked<T>) -> Result<Chunk<T>, ChunkError>
+
+pub fn Chunked.join<T>(mut c: Chunked<T>, move part: Chunk<T>) -> Result<(), Refused<Chunk<T>>>
+
+pub fn Chunked.finish<T>(move c: Chunked<T>) -> Result<Vec<T>, Refused<Chunked<T>>>
+```
+
+| Item | Purpose | Preconditions and postconditions | Ownership |
+|---|---|---|---|
+| `SharingError` | `CountOverflow`: the reference count cannot grow. | None. | Copy. |
+| `ChunkError` | Why a chunk operation is refused. | `InvalidParts`, `AllIssued`, `ForeignPart`, `Outstanding`. | Copy. |
+| `Shared<T>` | Read-only data for many readers. An atomic reference count lives in the handle. | Each handle ends with `Shared.release`. The value is freed with the last handle. | Linear. The value moves in and is never copied. |
+| `Chunked<T>` | A buffer that is split into disjoint owned parts. | Ends with `Chunked.finish`. | Linear. Owns the parts that are not issued. |
+| `Chunk<T>` | One owned part. It moves to a worker actor as a message. | `offset` is the position of `items[0]` in the buffer. `items` can change, but its length cannot. | Owned by one actor at a time. |
+| `Refused<V>` | A refused operation gives the value back, with the error. | None. | Moves `value` back. |
+| `Shared.new` | Puts a value under a reference count. | Post: one handle. | Moves `value`. |
+| `Shared.share` | Makes one more handle of the same value. | Post: the count is one higher. | Borrows the handle. The new handle is owned. |
+| `Shared.with` | Lets `f` read the value. | `f` gets a read borrow. The value cannot change. | Borrows. |
+| `Shared.release` | Gives up one handle. | Post: the last release frees the value. | Consumes the handle. |
+| `Chunked.split` | Splits a buffer into `parts` parts. | Pre: `1 <= parts <= buf.len()`. | Moves the buffer. A refusal returns it. |
+| `Chunked.take` | Gives the next part that is not issued. | Order: part 0, 1, 2, and so on. | Moves the part out. |
+| `Chunked.join` | Puts a part back. | The part is from this `Chunked` and has its length. | Moves the part in. A refusal returns it. |
+| `Chunked.finish` | Gives back the joined buffer. | Pre: every issued part is joined. | Consumes the value. A refusal returns it. |
+
+- **SHR-1** `Shared.with` gives `f` a read borrow of the value. The value is not copied.
+- **SHR-2** `Shared.share` returns another handle of the same value and adds 1 to the count. It fails with `CountOverflow` when the count cannot grow.
+- **SHR-3** `Shared.release` consumes a handle. The compiler refuses a handle that no code releases.
+- **CHK-1** `Chunked.split` makes parts that do not overlap and that together cover every element once, in buffer order. The part sizes differ by at most 1. The first `len % parts` parts have the larger size.
+- **CHK-2** `Chunked.take` gives the parts in order. After the last part it fails with `AllIssued`.
+- **CHK-3** `Chunked.join` puts the part back at its offset. A part from another `Chunked`, a part that is joined already or a part with another length returns `Refused { value: part, error: ForeignPart }`.
+- **CHK-4** `Chunked.finish` returns the buffer in the original order after all parts are joined. Otherwise it returns `Refused { value: chunked, error: Outstanding }`.
+- **CHK-5** `Chunked.split` with `parts` 0, or more parts than elements, returns `Refused { value: buf, error: InvalidParts }`.
+
+### 3.9 Event data hook (`events.blood`)
+
+```blood
+pub enum StopReason { Requested, Directive, RestartLimit, InitFailed, Shutdown }
+
+pub enum Event {
+    Spawned { actor: ActorId, name: str, context: str }
+    Enqueued { actor: ActorId, depth: u64 }
+    Rejected { actor: ActorId, reason: RejectReason }
+    Handled { actor: ActorId }
+    Failed { actor: ActorId, error: ActorError, directive: Directive }
+    Restarted { actor: ActorId, count: u64 }
+    Escalated { actor: ActorId, error: ActorError }
+    DeadLetter { actor: ActorId }
+    Stopped { actor: ActorId, reason: StopReason }
+}
+
+pub struct EventRecord { seq: u64, event: Event }
+
+pub shareable service EventSink default EventSink.Discard {
+    fn record(record: EventRecord);
+}
+
+pub layer EventSink.Discard: EventSink
+```
+
+| Item | Purpose | Conditions | Ownership |
+|---|---|---|---|
+| `StopReason` | Why an actor stopped. `RestartLimit` is for a `Restart` that the limit ended. | None. | Copy. |
+| `Event` | One fact about the life of an actor or the flow of messages. It has ids, names, counts and reasons. It has no message content. | `Enqueued.depth` is the mailbox length after the enqueue. | Owns its text. |
+| `EventRecord` | An event with its sequence number. | `seq` starts at 1. | Owns the event. |
+| `EventSink` | The hook for event data. A layer turns records into a visualization, a log or an audit trail. | `record` does not fail and does not block. It runs on a worker, and only shareable services can be used in it. | `record` borrows the record. |
+| `EventSink.Discard` | The default layer. It drops every record. | None. | None. |
+
+- **EVT-1** The records of a system have `seq` 1, 2, 3 and so on, in the order of the events.
+- **EVT-2** The events of one actor start with `Spawned` and end with `Stopped`. The events between them are in the order in which they happened. `Spawned` is emitted by `spawn` after `init`.
+- **EVT-3** The default layer `EventSink.Discard` drops every record. This is the only place where data leaves the system silently, and it holds events, not messages.
+- The event hook is the input of the later visualization app, and of the observability and audit features of v0.3 and v0.4. Event data never holds a message, so the hook costs no copy of a message.
+
+### 3.10 Codec interface (`codec.blood`)
+
+```blood
+pub enum CodecError { Malformed { at: u64 }, NotImplemented }
+
+pub trait Codec<M> {
+    fn encode(c: Self, msg: M) -> Result<std.bytes.Bytes, CodecError>
+    fn decode(c: Self, bytes: [u8]) -> Result<M, CodecError>
+}
+
+pub struct JsonCodec { pretty: bool }
+
+impl<M: std.Json> Codec<M> for JsonCodec
+```
+
+| Item | Purpose | Preconditions and postconditions | Ownership |
+|---|---|---|---|
+| `CodecError` | `Malformed { at }`: the input is not valid, at byte `at`. | None. | Copy. |
+| `Codec<M>` | Turns a message into bytes and back. A second codec, for example protobuf, is another type with an `impl`, and the trait does not change. | `decode(encode(m))` equals `m`. | `encode` borrows the message. `decode` borrows the bytes and returns an owned message. |
+| `JsonCodec` | The JSON codec, for every `M` with `std.Json`. `pretty` chooses indented output. | As `Codec<M>`. | As `Codec<M>`. |
+
+- **COD-1** `JsonCodec` decodes what it encodes. The new value is equal to the old value.
+- **COD-2** `decode` of invalid bytes returns `Malformed { at }`. It never traps.
+- **COD-3** `encode` borrows the message, so the caller still owns it after the call. `decode` returns an owned value and keeps no borrow of the bytes.
+
+### 3.11 Version (`version.blood`)
+
+```blood
+pub fn version() -> str
+```
+
+Gives the release of the package, `0.1.0`. The CI job `consumers` calls it from an external project. It does not fail.
+
+## 4. Package `packages/actors4blood-testkit`
+
+Testkit. Namespace `actors4blood_testkit`. It depends on the core package. It has probes, a deterministic run and an event log. Tests provide `std.tasks.Tasks.Deterministic` and `EventSink.Discard` or `EventLog.Memory`.
+
+```blood
+pub enum TestkitError { Timeout, Unexpected, NotImplemented }
+
+pub linear struct Probe<M> { priv target: actors4blood.Ref<M> }
+
+pub struct IdleReport { handled: u64 }
+
+pub fn Probe.spawn<M>(mut sys: actors4blood.System) -> Result<Probe<M>, TestkitError> needs { actors4blood.EventSink }
+
+pub fn Probe.target<M>(p: Probe<M>) -> actors4blood.Ref<M>
+
+pub fn Probe.expect<M>(mut p: Probe<M>, timeout_ms: u64) -> Result<M, TestkitError> needs { std.tasks.Tasks }
+
+pub fn Probe.expect_silence<M>(mut p: Probe<M>, within_ms: u64) -> Result<(), TestkitError> needs { std.tasks.Tasks }
+
+pub fn Probe.close<M>(move p: Probe<M>) -> Result<Vec<M>, TestkitError>
+
+pub fn run_until_idle(mut sys: actors4blood.System) -> Result<IdleReport, TestkitError> needs { std.tasks.Tasks }
+
+pub service EventLog {
+    fn take() -> Result<Vec<actors4blood.EventRecord>, TestkitError>;
+}
+
+pub layer EventLog.Memory: actors4blood.EventSink, EventLog
+
+pub fn version() -> str
+```
+
+| Item | Purpose | Preconditions and postconditions | Ownership |
+|---|---|---|---|
+| `TestkitError` | `Timeout`: no message in time. `Unexpected`: a message arrived when none should. | None. | Copy. |
+| `Probe<M>` | An actor that keeps the messages that it gets, for a test to read. | Ends with `Probe.close`. | Linear. |
+| `IdleReport` | The result of `run_until_idle`. `handled` is the number of messages handled. | None. | Copy. |
+| `Probe.spawn` | Starts a probe actor on a system. | Post: `target` is a valid ref. | Borrows the system. |
+| `Probe.target` | The ref that senders use. | None. | Returns a copy of the ref. |
+| `Probe.expect` | Waits for the next message. | Gives the messages in arrival order. | Moves the message to the caller. |
+| `Probe.expect_silence` | Checks that no message arrives in the time. | `Unexpected` when a message arrives. | Keeps the message in the probe. |
+| `Probe.close` | Ends the probe. | Returns the messages that the test did not read. | Consumes the probe. |
+| `run_until_idle` | Runs the system until every mailbox is empty and no handler runs. | Deterministic with `Tasks.Deterministic`. | Borrows the system. |
+| `EventLog` | Reads the events that `EventLog.Memory` recorded. | None. | Moves the records to the caller. |
+| `EventLog.Memory` | A fake `EventSink` that keeps the records in memory. | For tests only. | Owns the records. |
+| `version` | The release of the package, `0.1.0`. | None. | None. |
+
+- **TKT-1** `Probe.spawn` starts a probe actor on the system. `Probe.target` returns the ref of that actor.
+- **TKT-2** `Probe.expect` returns the messages in arrival order.
+- **TKT-3** `Probe.expect` fails with `Timeout` when no message arrives in `timeout_ms`.
+- **TKT-4** `Probe.close` returns every message that the test did not read. No message is lost.
+- **TKT-5** `run_until_idle` returns when no mailbox holds a message and no handler runs. With `Tasks.Deterministic` the same input gives the same `IdleReport`.
+- **TKT-6** `EventLog.Memory` records the events in `seq` order. `EventLog.take` returns them and empties the log.
+
+## 5. Package `bench`
+
+Not published. Namespace `bench`. The public API is the set of benchmark functions. A benchmark is `pub fn bench_<name>(mut b: std.perf.Bencher) -> u64`. It runs the loop `while b.step()` and returns a value that passed through `black_box`. `scripts/bench.sh` runs all of them and compares them with `bench/baseline.json`.
+
+```blood
+pub fn bench_harness_smoke(mut b: std.perf.Bencher) -> u64
+```
+
+- **BCH-1** A public benchmark takes a `Bencher` and returns a `u64` that the optimizer keeps. It uses no network and no real clock outside `Bencher`.
+- Issue #11 adds the benchmarks of the PRD (Q21, Q22): actors4blood against pulse and plain channels, and move, `Shared<T>` and `Chunked<T>` against copying. Each new function needs a line in the block above and a new ADR.
+
+## 6. Later packages (v0.2 to v0.4)
+
+Each package depends on `actors4blood` and uses only its public items. The core package does not depend on them. A change of the core API that one of them needs goes through an ADR.
+
+| Package | Version | Purpose | Boundary with the core |
+|---|---|---|---|
+| `actors4blood-streams` | v0.2 | Source, Flow and Sink with bounded buffers and cancellation. | Uses actors, `Ref.try_tell` for back-pressure and the move rule. The core has no stream type. |
+| `actors4blood-net` | v0.2 | TCP and UDP adapters. | Turns bytes into messages with `Codec<M>`. Runs blocking I/O on the blocking context. The core has no socket. |
+| `actors4blood-agents` | v0.2 | Agents that run and talk to each other. | Built from actors, ask and events. The core has no agent concept. |
+| `actors4blood-persistence` | v0.3 | Event sourcing with a hash-chained journal, optional HMAC, restore after a failure and an audit log. | Uses `EventSink` and `Codec<M>`. Defines a backend plugin interface. |
+| `actors4blood-persistence-sqlite` | v0.3 | A SQLite backend for the journal. | Implements the backend interface of `actors4blood-persistence`. |
+| `actors4blood-telemetry` | v0.4 | Telemetry events, OpenTelemetry and OTLP export. | Is an `EventSink` layer. The core has no telemetry code. |
+
+A protobuf codec (`pkg/proto`, `bproto`) is a later `impl Codec<M>` in its own package.
+
+## 7. Contract tests and CI
+
+- Each package has a file `src/*_contract_tests.blood`: `core_contract_tests.blood`, `testkit_contract_tests.blood` and `bench_contract_tests.blood`. Each test is named `contract <ID>: <rule>`.
+- The tests run now in the CI job `test` with `blood test`, and in `bash scripts/precommit.sh`. No step skips them.
+- A test whose name ends with `[pending]` checks that the stub still returns `NotImplemented`. It passes today, and it fails when the implementation replaces the stub. The implementation issue of the module then replaces the body with the real check of the rule and removes `[pending]` from the name.
+- A test without `[pending]` checks the real behavior now.
+- `scripts/check_contracts.py` runs in the CI job `lint` (through `scripts/check_repo.py`). It fails when a rule of this document has no test, when a test names no rule, when a `pub` item and this document differ, or when the public signatures changed without a new ADR.
+
+| Module | Issue that enables its tests |
+|---|---|
+| `context`, `system` | #3 |
+| `refs`, `actor` (Reply, ask) | #4 |
+| `mailbox` | #5 |
+| `supervision` | #6 |
+| `sharing` | #7 |
+| `events` | #8 |
+| `codec` | #9 |
+| testkit | #10 |
+| `bench` | #11 |
+
+## 8. Changes after this issue
+
+A change to a public signature, or to a public struct or enum, needs an ADR in `docs/adr/` with the next number. The ADR has a line `Signature set: <sha256>`. Run `python3 scripts/check_contracts.py --print` to get the value. Then change this document and the source together. `scripts/check_contracts.py` fails when the newest ADR does not have the hash of the current signatures.
