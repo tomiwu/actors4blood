@@ -1,7 +1,7 @@
 namespace actors4blood
 
 priv fn mail_for(m: Mailbox<u64>) -> Mail<u64> {
-    let inbox = std.sync.Channel.new<Order>(0)
+    let inbox = std.sync.Channel.new<Activation>(0)
     defer std.sync.Channel.release(move inbox)
     mail_to(m, inbox.sink())
 }

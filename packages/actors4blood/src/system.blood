@@ -2,7 +2,7 @@ namespace actors4blood
 
 pub struct SystemConfig { contexts: Vec<ContextSpec> }
 
-pub linear struct System { priv inboxes: Vec<std.sync.Sink<Order>>, priv pools: Vec<Pool>, priv roster: Roster, priv actors: Vec<Order> }
+pub linear struct System { priv inboxes: Vec<std.sync.Sink<Activation>>, priv pools: Vec<Pool>, priv roster: Roster, priv actors: Vec<Order> }
 
 @derive(Copy, Eq, Show)
 pub struct ShutdownReport { stopped: u64, dead_letters: u64 }
@@ -26,7 +26,7 @@ pub fn System.run<R: ?Discard>(
     (result, report)
 }
 
-priv fn run_inline<R: ?Discard>(inboxes: Vec<std.sync.Channel<Order>>, mut sys: System, body: (mut System) -> R) -> R {
+priv fn run_inline<R: ?Discard>(inboxes: Vec<std.sync.Channel<Activation>>, mut sys: System, body: (mut System) -> R) -> R {
     let result = body(mut sys)
     run_until_quiet(inboxes, sys.roster)
     close(sys)
@@ -34,7 +34,7 @@ priv fn run_inline<R: ?Discard>(inboxes: Vec<std.sync.Channel<Order>>, mut sys: 
 }
 
 priv fn run_workers<R: ?Discard>(
-    started: u64, inboxes: Vec<std.sync.Channel<Order>>, roster: (mut Roster) -> (), mut sys: System, body: (mut System) -> R,
+    started: u64, inboxes: Vec<std.sync.Channel<Activation>>, roster: (mut Roster) -> (), mut sys: System, body: (mut System) -> R,
 ) -> R needs { std.tasks.Tasks } {
     if started == inboxes.len() {
         let result = body(mut sys)
@@ -72,7 +72,7 @@ priv fn admit<S, M: ?Discard>(mut sys: System, spec: ActorSpec<S, M>) -> (u64, u
     (role, worker)
 }
 
-pub fn System.spawn<S: std.Portable + std.Storable, M: ?Discard + std.Portable>(
+pub fn System.spawn<S: std.Portable + std.Storable, M: ?Discard + std.Portable + std.Storable>(
     mut sys: System, move spec: ActorSpec<S, M>,
 ) -> Ref<M> needs { EventSink } fails { SystemError } {
     let (role, worker) = admit(mut sys, spec)?

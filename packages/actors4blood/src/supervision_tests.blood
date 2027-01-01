@@ -1,0 +1,55 @@
+namespace actors4blood
+
+priv const MS: u64 = 1000000
+
+priv fn boom() -> ActorError { ActorError { reason: "boom" } }
+
+priv fn within(max: u64) -> Supervision { Supervision.restarting(RestartLimit { max, window_ms: 10 }) }
+
+priv fn ruling(directive: Directive, reason: StopReason, move history: Vec<u64>) -> Ruling { Ruling { directive, reason, history } }
+
+test "a restart inside the limit records its time" {
+    assert on_error(within(2), boom(), [1 * MS], 5 * MS) == ruling(.Restart, .Directive, [1 * MS, 5 * MS])
+}
+
+test "more restarts than the limit in the window escalate" {
+    assert on_error(within(2), boom(), [1 * MS, 2 * MS], 5 * MS) == ruling(.Escalate, .Directive, [1 * MS, 2 * MS])
+}
+
+test "a restart that is older than the window does not count" {
+    assert on_error(within(1), boom(), [1 * MS], 20 * MS) == ruling(.Restart, .Directive, [20 * MS])
+    assert on_error(within(1), boom(), [1 * MS], 11 * MS) == ruling(.Restart, .Directive, [11 * MS])
+    assert on_error(within(1), boom(), [1 * MS], 10 * MS) == ruling(.Escalate, .Directive, [1 * MS])
+}
+
+test "a limit of zero restarts escalates at once" {
+    assert on_error(within(0), boom(), [], 5 * MS) == ruling(.Escalate, .Directive, [])
+}
+
+test "stopping and escalating keep their directive and the history" {
+    assert on_error(Supervision.stopping(), boom(), [3], 5) == ruling(.Stop, .Directive, [3])
+    assert on_error(Supervision.escalating(), boom(), [3], 5) == ruling(.Escalate, .Directive, [3])
+}
+
+test "a temporary child is never restarted" {
+    let temporary = Supervision.with_child(within(5), .Temporary)
+    assert on_error(temporary, boom(), [], 5) == ruling(.Stop, .Directive, [])
+}
+
+test "the constructors make transient children and with_child changes the kind" {
+    assert Supervision.stopping().child == ChildRestart.Transient
+    assert Supervision.restarting(RestartLimit { max: 1, window_ms: 1 }).child == ChildRestart.Transient
+    assert Supervision.escalating().child == ChildRestart.Transient
+    assert Supervision.with_child(Supervision.stopping(), .Permanent).child == ChildRestart.Permanent
+}
+
+test "a normal exit stops a transient or temporary child with the reason Requested" {
+    assert on_exit(within(5), [], 5 * MS) == ruling(.Stop, .Requested, [])
+    assert on_exit(Supervision.with_child(within(5), .Temporary), [], 5 * MS) == ruling(.Stop, .Requested, [])
+}
+
+test "a normal exit restarts a permanent child inside the limit" {
+    let permanent = Supervision.with_child(within(1), .Permanent)
+    assert on_exit(permanent, [], 5 * MS) == ruling(.Restart, .Directive, [5 * MS])
+    assert on_exit(permanent, [4 * MS], 5 * MS) == ruling(.Escalate, .Directive, [4 * MS])
+}

@@ -16,21 +16,7 @@ pub fn Ref.tell<M: ?Discard + std.Portable>(r: Ref<M>, move msg: M, timeout_ms: 
     sent
 }
 
-pub fn Ref.try_tell<M: ?Discard + std.Portable>(r: Ref<M>, move msg: M) -> Result<(), Rejected<M>> {
-    while true {
-        match move lease_mail<M>(r.order.mail) {
-            .Claimed(held) => {
-                let (lease, open) = move held
-                let sent = deliver(open, r.order, move msg, 0)
-                std.hot.box_restore(move lease, move open)
-                return sent
-            },
-            .Busy => { },
-            .Invalid => { break },
-        }
-    }
-    .Err(Rejected { msg, reason: .Stopped })
-}
+pub fn Ref.try_tell<M: ?Discard + std.Portable>(r: Ref<M>, move msg: M) -> Result<(), Rejected<M>> { try_deliver(r.order, move msg) }
 
 priv fn timeout_ns(timeout_ms: u64) -> u64 { timeout_ms.saturating_mul(1000000) }
 

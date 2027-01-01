@@ -9,18 +9,20 @@ pub struct Rejected<M> { msg: M, reason: RejectReason }
 
 priv linear struct Mailbox<M> { queue: std.sync.Channel<M>, room: std.sync.Shared<std.sync.Semaphore> }
 
-priv linear struct Mail<M> { mailbox: std.sync.Sink<M>, room: std.sync.Shared<std.sync.Semaphore>, inbox: std.sync.Sink<Order> }
+priv linear struct Mail<M> {
+    mailbox: std.sync.Sink<M>, room: std.sync.Shared<std.sync.Semaphore>, inbox: std.sync.Sink<Activation>, watchers: Vec<Watcher>
+}
 
 priv fn new_mailbox<M: ?Discard + std.Portable>(capacity: u64) -> Mailbox<M> {
     Mailbox { queue: std.sync.Channel.new<M>(capacity), room: std.sync.Shared.new(std.sync.Semaphore.new(capacity)) }
 }
 
-priv fn mail_to<M: ?Discard + std.Portable>(m: Mailbox<M>, move inbox: std.sync.Sink<Order>) -> Mail<M> {
-    Mail { mailbox: m.queue.sink(), room: m.room.share(), inbox }
+priv fn mail_to<M: ?Discard + std.Portable>(m: Mailbox<M>, move inbox: std.sync.Sink<Activation>) -> Mail<M> {
+    Mail { mailbox: m.queue.sink(), room: m.room.share(), inbox, watchers: Vec.new_linear<Watcher>() }
 }
 
 priv fn copy_mail<M: ?Discard + std.Portable>(m: Mail<M>) -> Mail<M> {
-    Mail { mailbox: m.mailbox.share(), room: m.room.share(), inbox: m.inbox.share() }
+    Mail { mailbox: m.mailbox.share(), room: m.room.share(), inbox: m.inbox.share(), watchers: Vec.new_linear<Watcher>() }
 }
 
 priv fn free_place(room: std.sync.Shared<std.sync.Semaphore>) -> () { std.sync.Shared.with(room, { r => r.release(1) }) }
@@ -46,7 +48,8 @@ priv fn lease_mail<M: ?Discard + std.Portable>(mail: u64) -> std.hot.BoxClaim<(s
 }
 
 priv fn drop_mail<M: ?Discard + std.Portable>(move m: Mail<M>) -> () {
-    let Mail { mailbox, room, inbox } = move m
+    let Mail { mailbox, room, inbox, watchers } = move m
+    Vec.drain_with(move watchers) { move w => release_watcher(move w) }
     std.sync.Sink.release(move mailbox)
     std.sync.Shared.release(move room)
     std.sync.Sink.release(move inbox)
@@ -69,19 +72,24 @@ priv fn open_mail<M: ?Discard + std.Portable>(move m: Mail<M>) -> Option<u64> {
     }
 }
 
-priv fn close_mail<M: ?Discard + std.Portable>(mail: u64) -> () {
+priv fn retire_mail<M: ?Discard + std.Portable>(mail: u64) -> Vec<Watcher> {
     while true {
         match move lease_mail<M>(mail) {
             .Claimed(held) => {
                 let (lease, open) = move held
                 std.hot.box_retire(move lease)
-                return release_mail(move open)
+                let watchers = std.mem.replace(mut open.watchers, Vec.new_linear<Watcher>())
+                release_mail(move open)
+                return watchers
             },
             .Busy => { },
-            .Invalid => { return },
+            .Invalid => { break },
         }
     }
+    Vec.new_linear<Watcher>()
 }
+
+priv fn close_mail<M: ?Discard + std.Portable>(mail: u64) -> () { announce(retire_mail<M>(mail), .Shutdown) }
 
 priv fn rejected<M: ?Discard + std.Portable>(move e: std.sync.SendError<M>) -> Rejected<M> {
     match move e {
@@ -106,19 +114,35 @@ priv fn share_mail<M: ?Discard + std.Portable>(mail: u64) -> Option<Mail<M>> {
     .None
 }
 
-priv fn notify<M: ?Discard + std.Portable>(m: Mail<M>, order: Order) -> Result<(), Rejected<M>> {
-    let _ = m.inbox.try_send(order)
-    .Ok(())
-}
+priv fn wake<M: ?Discard + std.Portable>(m: Mail<M>, a: Activation) -> () { let _ = m.inbox.try_send(a) }
 
 priv fn deliver<M: ?Discard + std.Portable>(m: Mail<M>, order: Order, move msg: M, timeout_ms: u64) -> Result<(), Rejected<M>> {
     let wait = std.time.nanos(timeout_ns(timeout_ms))
     if !std.sync.Shared.with(m.room, { r => r.acquire_timeout(1, wait) }) { return .Err(Rejected { msg, reason: .Full }) }
     match move m.mailbox.try_send(move msg) {
-        .Ok(_) => notify(m, order),
+        .Ok(_) => {
+            wake(m, Activation { order, phase: .Handle })
+            .Ok(())
+        },
         .Err(e) => {
             free_place(m.room)
             .Err(rejected(move e))
         },
     }
+}
+
+priv fn try_deliver<M: ?Discard + std.Portable>(move order: Order, move msg: M) -> Result<(), Rejected<M>> {
+    while true {
+        match move lease_mail<M>(order.mail) {
+            .Claimed(held) => {
+                let (lease, open) = move held
+                let sent = deliver(open, order, move msg, 0)
+                std.hot.box_restore(move lease, move open)
+                return sent
+            },
+            .Busy => { },
+            .Invalid => { break },
+        }
+    }
+    .Err(Rejected { msg, reason: .Stopped })
 }

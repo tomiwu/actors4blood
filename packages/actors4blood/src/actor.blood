@@ -13,7 +13,10 @@ pub struct ActorSpec<S, M> {
     init: fn() -> Result<S, ActorError>
     handle: fn(move S, move M) -> Result<Next<S>, ActorError>
     dead_letter: fn(move M) -> ()
+    on_stopped: fn(move StopNotice) -> Option<M>
 }
+
+priv fn ignore_stop<M: ?Discard>(move notice: StopNotice) -> Option<M> { .None }
 
 pub fn ActorSpec.new<S, M: ?Discard>(
     move name: str,
@@ -23,6 +26,6 @@ pub fn ActorSpec.new<S, M: ?Discard>(
 ) -> ActorSpec<S, M> {
     ActorSpec {
         name, context: DEFAULT_CONTEXT.clone(), capacity: DEFAULT_MAILBOX_CAPACITY,
-        supervision: Supervision.stopping(), init, handle, dead_letter,
+        supervision: Supervision.stopping(), init, handle, dead_letter, on_stopped: { move n => ignore_stop(move n) },
     }
 }

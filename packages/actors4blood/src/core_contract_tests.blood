@@ -59,29 +59,9 @@ layer EventSink.Silent: EventSink {
     fn record(record: EventRecord) { assert false }
 }
 
-priv fn on_fault(move state: u64, move msg: u64) -> Result<Next<u64>, ActorError> { .Err(ActorError { reason: "fault" }) }
-
-priv fn faulty(name: str, move supervision: Supervision) -> ActorSpec<u64, u64> {
-    ActorSpec { name: name.clone(), handle: on_fault, supervision, ..spec() }
-}
-
-priv fn restarting() -> ActorSpec<u64, u64> { faulty("restarting", Supervision.restarting(RestartLimit { max: 3, window_ms: 1000 })) }
-
-priv fn limited() -> ActorSpec<u64, u64> { faulty("limited", Supervision.restarting(RestartLimit { max: 0, window_ms: 1000 })) }
-
-priv fn escalating() -> ActorSpec<u64, u64> { faulty("escalating", Supervision.escalating()) }
-
-priv fn faulty_cast(mut r: Roster) -> () {
-    r.add("restarting", { a => a.run(restarting()) })
-    r.add("limited", { a => a.run(limited()) })
-    r.add("escalating", { a => a.run(escalating()) })
-}
-
-priv fn supervision_is_pending(make: () -> ActorSpec<u64, u64>) -> bool needs { std.tasks.Tasks, EventSink } fails { SystemError } {
-    let (sent, report) = System.run(SystemConfig.standard(1, 1), faulty_cast) { mut sys =>
-        (try System.spawn(mut sys, make())) is .Ok(r) && Ref.try_tell(r, 1u64).is_ok()
-    }?
-    sent && report.stopped == 0
+priv fn events_are_pending() -> bool needs { std.tasks.Tasks, EventSink } fails { SystemError } {
+    let (_, report, _) = play(escalator, { r, _ => let _ = put(r, Cmd.Boom) })?
+    report.stopped == 0
 }
 
 priv fn ended(end: (move Reply<u64>) -> ()) -> Result<u64, std.sync.TryRecvError> {
@@ -197,6 +177,7 @@ test "contract ACT-1: a new spec uses the default context, capacity 256 and stop
     assert s.context == DEFAULT_CONTEXT
     assert s.capacity == 256
     assert (s.supervision.decide)(ActorError { reason: "x" }) == Directive.Stop
+    assert (s.on_stopped)(StopNotice { actor: ActorId { value: 1 }, reason: .Requested }) is .None
 }
 
 test "contract ACT-2: a handler sees the messages of its mailbox one at a time in order" {
@@ -214,8 +195,15 @@ test "contract ACT-2: a handler sees the messages of its mailbox one at a time i
     assert logged(log) == [value for value in 1..=20u64]
 }
 
-test "contract ACT-3: a handler error goes to supervision [pending]" {
-    provide { std.tasks.Tasks.Deterministic, EventSink.Silent } { assert supervision_is_pending(restarting)? }
+test "contract ACT-3: a handler error goes to supervision" {
+    provide { std.tasks.Tasks.Deterministic, EventSink.Discard } {
+        let (seen, report, last) = play(plain, { r, log => let _ = send_all(r, [Cmd.Add { value: 5 }, Cmd.Boom, say(log)]) })?
+        assert seen == [DEAD]
+        assert report.stopped == 0
+        assert last.map({ move r => refusal_of(r) }) == .Some(.Some(.Stopped))
+        let (restarted, _, _) = play(retrier, { r, log => let _ = send_all(r, [Cmd.Add { value: 5 }, Cmd.Boom, say(log)]) })?
+        assert restarted == [0]
+    }
 }
 
 test "contract ACT-4: Next.Stop stops the actor with reason Requested" {
@@ -377,16 +365,38 @@ test "contract SUP-3: escalating decides Escalate for every error" {
     assert (Supervision.escalating().decide)(ActorError { reason: "x" }) == Directive.Escalate
 }
 
-test "contract SUP-4: a restart runs init again and keeps the mailbox [pending]" {
-    provide { std.tasks.Tasks.Deterministic, EventSink.Silent } { assert supervision_is_pending(restarting)? }
+test "contract SUP-4: a restart runs init again and keeps the mailbox" {
+    provide { std.tasks.Tasks.Deterministic, EventSink.Discard } {
+        let (seen, report, _) = play(retrier, { r, log => let _ = send_all(r, [Cmd.Add { value: 5 }, Cmd.Boom, Cmd.Add { value: 2 }, say(log)]) })?
+        assert seen == [2]
+        assert report.stopped == 1
+    }
 }
 
-test "contract SUP-5: more restarts than the limit in the window escalate [pending]" {
-    provide { std.tasks.Tasks.Deterministic, EventSink.Silent } { assert supervision_is_pending(limited)? }
+test "contract SUP-5: more restarts than the limit in the window escalate" {
+    provide { std.tasks.Tasks.Deterministic, EventSink.Discard } {
+        let (within, alive, _) = play(limited, { r, log => let _ = send_all(r, [Cmd.Boom, Cmd.Add { value: 3 }, say(log)]) })?
+        assert within == [3]
+        assert alive.stopped == 1
+        let (seen, report, _) = play(limited, { r, log => let _ = send_all(r, [Cmd.Boom, Cmd.Boom, Cmd.Add { value: 1 }, say(log)]) })?
+        assert seen == [DEAD]
+        assert report.stopped == 0
+        let (_, failure) = watching(limited, expecting(1, .Directive), { r => let _ = send_all(r, [Cmd.Boom, Cmd.Boom]) })?
+        assert failure is .None
+    }
 }
 
-test "contract SUP-6: escalate stops the actor and emits Escalated [pending]" {
-    provide { std.tasks.Tasks.Deterministic, EventSink.Silent } { assert supervision_is_pending(escalating)? }
+test "contract SUP-6: escalate stops the actor like stop, with the reason Directive" {
+    provide { std.tasks.Tasks.Deterministic, EventSink.Discard } {
+        let (seen, report, last) = play(escalator, { r, log => let _ = send_all(r, [Cmd.Boom, say(log)]) })?
+        assert seen == [DEAD]
+        assert report.stopped == 0
+        assert last.map({ move r => refusal_of(r) }) == .Some(.Some(.Stopped))
+        let (told, _) = watching(escalator, expecting(1, .Directive), { r => let _ = send_all(r, [Cmd.Boom]) })?
+        assert told.stopped == 0
+        let (missed, _) = watching(escalator, expecting(1, .Requested), { r => let _ = send_all(r, [Cmd.Boom]) })?
+        assert missed.stopped == 1
+    }
 }
 
 test "contract SUP-7: stop dead-letters each pending message once and cancels its reply" {
@@ -400,6 +410,112 @@ test "contract SUP-7: stop dead-letters each pending message once and cancels it
         }?
         assert sent == .Some(true)
         assert answers.try_recv() == .Err(.Closed)
+    }
+}
+
+test "contract SUP-8: the constructors make transient children and with_child changes the kind" {
+    assert Supervision.stopping().child == ChildRestart.Transient
+    assert Supervision.restarting(RestartLimit { max: 1, window_ms: 1 }).child == ChildRestart.Transient
+    assert Supervision.escalating().child == ChildRestart.Transient
+    let permanent = Supervision.with_child(Supervision.stopping(), .Permanent)
+    assert permanent.child == ChildRestart.Permanent
+    assert (permanent.decide)(ActorError { reason: "x" }) == Directive.Stop
+}
+
+test "contract SUP-9: a temporary child is never restarted" {
+    provide { std.tasks.Tasks.Deterministic, EventSink.Discard } {
+        let (seen, report, _) = play(temporary, { r, log => let _ = send_all(r, [Cmd.Boom, say(log)]) })?
+        assert seen == [DEAD]
+        assert report.stopped == 0
+    }
+}
+
+test "contract SUP-10: a permanent child restarts after Next.Stop and a transient child does not" {
+    provide { std.tasks.Tasks.Deterministic, EventSink.Discard } {
+        let (again, alive, _) = play(permanent, { r, log => let _ = send_all(r, [Cmd.Add { value: 5 }, Cmd.Quit, say(log)]) })?
+        assert again == [0]
+        assert alive.stopped == 1
+        let (once, gone, _) = play(retrier, { r, log => let _ = send_all(r, [Cmd.Add { value: 5 }, Cmd.Quit, say(log)]) })?
+        assert once == [DEAD]
+        assert gone.stopped == 0
+        let (capped, _, _) = play(permanent, { r, log => let _ = send_all(r, [Cmd.Quit, Cmd.Quit, say(log)]) })?
+        assert capped == [DEAD]
+    }
+}
+
+test "contract LIF-1: stop handles the earlier messages, dead-letters the later ones and is safe to repeat" {
+    provide { std.tasks.Tasks.Deterministic, EventSink.Discard } {
+        let (seen, report, last) = play(plain, { r, log =>
+            let _ = send_all(r, [Cmd.Add { value: 1 }, say(log)])
+            Ref.stop(r)
+            Ref.stop(r)
+            let _ = send_all(r, [say(log)])
+        })?
+        assert seen == [1, DEAD]
+        assert report.stopped == 0
+        assert last.map({ move r => refusal_of(r) }) == .Some(.Some(.Stopped))
+    }
+}
+
+test "contract LIF-2: a watcher gets one notice with the id and the reason when the actor stops" {
+    provide { std.tasks.Tasks.Deterministic, EventSink.Discard } {
+        let (told, failure) = watching(plain, expecting(1, .Requested), { r => Ref.stop(r) })?
+        assert failure is .None
+        assert told.stopped == 0
+        let (quit, _) = watching(plain, expecting(1, .Requested), { r => let _ = put(r, Cmd.Quit) })?
+        assert quit.stopped == 0
+        let (other, _) = watching(plain, expecting(1, .Directive), { r => Ref.stop(r) })?
+        assert other.stopped == 1
+    }
+}
+
+test "contract LIF-3: watch fails when the watcher or the target has stopped" {
+    provide { std.tasks.Tasks.Deterministic, EventSink.Discard } {
+        let .Some((target, guard)) = retired_pair()? else { assert false; return }
+        assert Ref.watch(target, guard).err() == .Some(.WatcherStopped)
+    }
+    provide { std.tasks.PoolTasks, EventSink.Discard } {
+        let (late, _) = System.run(SystemConfig.standard(1, 1), cells) { mut sys =>
+            match (try System.spawn(mut sys, plain()), try System.spawn(mut sys, watcher())) {
+                (.Ok(target), .Ok(guard)) => {
+                    Ref.stop(target)
+                    if until_stopped(target) { Ref.watch(target, guard).err() } else { Option.None }
+                },
+                _ => Option.None,
+            }
+        }?
+        assert late == .Some(.TargetStopped)
+    }
+}
+
+test "contract LIF-4: a notice goes to the mailbox of the watcher, or to dead_letter when it does not fit" {
+    provide { std.tasks.Tasks.Deterministic, EventSink.Discard } {
+        let (outcomes, seen) = relayed(tiny, { _ => })?
+        assert outcomes == .Some((Outcome.Done, Outcome.Stopped { dead_letters: 1 }))
+        assert seen == [DEAD]
+        let (ignored, _) = relayed(plain, { _ => })?
+        assert ignored == .Some((Outcome.Done, Outcome.Done))
+    }
+}
+
+test "contract LIF-5: a restart and a shutdown send no notice" {
+    provide { std.tasks.Tasks.Deterministic, EventSink.Discard } {
+        let (restarted, _) = watching(retrier, expecting(1, .Directive), { r => let _ = send_all(r, [Cmd.Boom, Cmd.Boom]) })?
+        assert restarted.stopped == 2
+        let (closed, _) = watching(plain, expecting(1, .Shutdown), { _ => })?
+        assert closed.stopped == 2
+    }
+}
+
+test "contract LIF-6: stop does not restart a permanent child" {
+    provide { std.tasks.Tasks.Deterministic, EventSink.Discard } {
+        let (seen, report, last) = play(permanent, { r, log =>
+            Ref.stop(r)
+            let _ = send_all(r, [say(log)])
+        })?
+        assert seen == [DEAD]
+        assert report.stopped == 0
+        assert last.map({ move r => refusal_of(r) }) == .Some(.Some(.Stopped))
     }
 }
 
@@ -489,11 +605,11 @@ test "contract CHK-6: release gives up the buffer when a part is lost" {
 }
 
 test "contract EVT-1: the sequence number of a record increases by one for each event [pending]" {
-    provide { std.tasks.Tasks.Deterministic, EventSink.Silent } { assert supervision_is_pending(escalating)? }
+    provide { std.tasks.Tasks.Deterministic, EventSink.Silent } { assert events_are_pending()? }
 }
 
 test "contract EVT-2: the events of one actor start with Spawned and end with Stopped [pending]" {
-    provide { std.tasks.Tasks.Deterministic, EventSink.Silent } { assert supervision_is_pending(escalating)? }
+    provide { std.tasks.Tasks.Deterministic, EventSink.Silent } { assert events_are_pending()? }
 }
 
 test "contract EVT-3: the default sink discards every record" {

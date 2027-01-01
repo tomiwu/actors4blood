@@ -90,6 +90,7 @@ pub struct ActorSpec<S, M> {
     init: fn() -> Result<S, ActorError>
     handle: fn(move S, move M) -> Result<Next<S>, ActorError>
     dead_letter: fn(move M) -> ()
+    on_stopped: fn(move StopNotice) -> Option<M>
 }
 
 pub fn ActorSpec.new<S, M: ?Discard>(
@@ -105,13 +106,14 @@ pub fn ActorSpec.new<S, M: ?Discard>(
 | `ActorId` | The identity of an actor in one system. | Unique in its system. | Copy. |
 | `Next<S>` | The result of a handler call: keep running with the new state, or stop. | `Stop` gives up the state. The handler must consume the state first. | Moves the state. |
 | `ActorSpec<S, M>` | Everything that `System.spawn` needs. | `name` is the name of a role in the roster. `capacity` is at least 1. `context` names a context of the system. | Owns its fields. `spawn` takes it by move. |
-| `ActorSpec.new` | Builds a spec with the default context, capacity 256 and `Supervision.stopping()`. | `M` can be a linear type. It cannot fail. | Moves `name`. |
+| `ActorSpec.new` | Builds a spec with the default context, capacity 256, `Supervision.stopping()` and an `on_stopped` that gives no message. | `M` can be a linear type. It cannot fail. | Moves `name`. |
 
 - `init` builds the first state and the state after a restart. `handle(state, msg)` takes both by move and returns the next state. `dead_letter(msg)` takes each message that the actor cannot handle. It must end every `Reply` inside the message with `Reply.cancel` (**SUP-7**).
-- **ACT-1** `ActorSpec.new` sets `context` to `default`, `capacity` to 256 and `supervision` to `Supervision.stopping()`.
+- `on_stopped(notice)` turns the `StopNotice` of a watched actor into a message of this actor, or into `None` (section 3.7a).
+- **ACT-1** `ActorSpec.new` sets `context` to `default`, `capacity` to 256 and `supervision` to `Supervision.stopping()`. Its `on_stopped` returns `None`.
 - **ACT-2** An actor handles one message at a time, in mailbox order. An actor is pinned to one worker, so two handlers of one actor never run together.
 - **ACT-3** A handler that returns `Err(ActorError)` is a declared error. `Supervision.decide` picks the `Directive` (section 3.7).
-- **ACT-4** A handler that returns `Next.Stop` stops the actor with `StopReason.Requested`. The actor then follows **SUP-7**.
+- **ACT-4** A handler that returns `Next.Stop` stops the actor with `StopReason.Requested`. The actor then follows **SUP-7**. A permanent child restarts instead (**SUP-10**).
 
 ### 3.4 Mailbox (`mailbox.blood`)
 
@@ -201,7 +203,7 @@ pub fn System.run<R: ?Discard>(
     move config: SystemConfig, roster: (mut Roster) -> (), body: (mut System) -> R,
 ) -> (R, ShutdownReport) needs { std.tasks.Tasks, EventSink } fails { SystemError }
 
-pub fn System.spawn<S: std.Portable + std.Storable, M: ?Discard + std.Portable>(
+pub fn System.spawn<S: std.Portable + std.Storable, M: ?Discard + std.Portable + std.Storable>(
     mut sys: System, move spec: ActorSpec<S, M>,
 ) -> Ref<M> needs { EventSink } fails { SystemError }
 ```
@@ -217,7 +219,7 @@ pub enum Outcome { Done, Stopped { dead_letters: u64 }, NoActor }
 
 pub fn Roster.add(mut r: Roster, name: str, run: fn(Activation) -> Outcome) -> ()
 
-pub fn Activation.run<S: std.Portable + std.Storable, M: ?Discard + std.Portable>(a: Activation, spec: ActorSpec<S, M>) -> Outcome
+pub fn Activation.run<S: std.Portable + std.Storable, M: ?Discard + std.Portable + std.Storable>(a: Activation, spec: ActorSpec<S, M>) -> Outcome
 ```
 
 A program writes one `run` function for each kind of actor, and one roster function:
@@ -243,6 +245,8 @@ System.run(SystemConfig.standard(4, 2), roster) { mut sys => ... System.spawn(mu
 | `Activation.run` | Does the step with the handler of `spec`. | `spec` has the same `handle` and `dead_letter` as the spec of `System.spawn`. | Borrows the spec. |
 | `Outcome` | The result of a step. `NoActor`: the order names no actor of these types. | Return the value of `Activation.run`. | Copy. |
 
+`M` needs `std.Storable` (owned data), because the runtime moves the message that `on_stopped` makes (ADR 0008).
+
 - **SYS-1** `System.run` gives `body` a running system for a valid configuration, and returns the result of `body` with the `ShutdownReport`.
 - **SYS-2** `System.spawn` runs `init` once on the caller, before it returns. When `init` returns `Err(e)`, `spawn` fails with `InitFailed { reason }`, creates no actor and emits no event.
 - **SYS-3** When `body` returns, `System.run` closes every mailbox, stops every actor with `StopReason.Shutdown`, passes every pending message to its `dead_letter` function, waits for the workers and returns the counts.
@@ -252,36 +256,73 @@ System.run(SystemConfig.standard(4, 2), roster) { mut sys => ... System.spawn(mu
 ```blood
 pub enum Directive { Restart, Stop, Escalate }
 
+pub enum ChildRestart { Permanent, Transient, Temporary }
+
 pub struct RestartLimit { max: u64, window_ms: u64 }
 
-pub struct Supervision { decide: fn(ActorError) -> Directive, limit: RestartLimit }
+pub struct Supervision { decide: fn(ActorError) -> Directive, limit: RestartLimit, child: ChildRestart }
 
 pub fn Supervision.stopping() -> Supervision
 
 pub fn Supervision.restarting(limit: RestartLimit) -> Supervision
 
 pub fn Supervision.escalating() -> Supervision
+
+pub fn Supervision.with_child(s: Supervision, child: ChildRestart) -> Supervision
 ```
 
 | Item | Purpose | Conditions | Ownership |
 |---|---|---|---|
 | `Directive` | What happens to an actor after a declared error. | None. | Copy. |
+| `ChildRestart` | When the runtime restarts the actor. `Permanent`: after a declared error that `decide` turns into `Restart`, and after `Next.Stop`. `Transient`: after such a declared error only. `Temporary`: never. | A restart always follows the limit (**SUP-5**). | Copy. |
 | `RestartLimit` | At most `max` restarts in `window_ms` milliseconds. | Used only with `Restart`. | Copy. |
 | `Supervision` | The rule of one actor: `decide` picks the directive for an error. | `decide` is pure. | Owns its limit. |
 | `Supervision.stopping` | Always `Stop`. | The limit is not used. | New value. |
 | `Supervision.restarting` | Always `Restart`, within the limit. | See SUP-5. | New value. |
 | `Supervision.escalating` | Always `Escalate`. | The limit is not used. | New value. |
+| `Supervision.with_child` | The same rule with another `ChildRestart`. | The three constructors make `Transient`. | New value. |
 
 Rules for supervision:
 
-- Supervision handles declared errors only: an `Err(ActorError)` of `handle`. A trap ends the process. No code catches a trap, and no directive applies to it.
+- Supervision handles declared errors only: an `Err(ActorError)` of `handle`. A trap ends the process (anomalyco/blood #3113). No code catches a trap, and no directive applies to it. A watcher gets no notice of a trap, because the process ends.
 - **SUP-1** `Supervision.stopping().decide` returns `Stop` for every error.
 - **SUP-2** `Supervision.restarting(limit).decide` returns `Restart` for every error, and the supervision keeps `limit`.
 - **SUP-3** `Supervision.escalating().decide` returns `Escalate` for every error.
 - **SUP-4** Restart: the runtime runs `init` again and the actor continues with the new state. The mailbox keeps its pending messages. The message that failed was moved into the handler, and the runtime does not see it again. The runtime emits `Failed` and then `Restarted { count }`. When `init` fails at a restart, the actor stops with `StopReason.InitFailed`.
 - **SUP-5** When an actor has more than `limit.max` restarts in `limit.window_ms`, the directive becomes `Escalate` and the actor follows **SUP-6**.
 - **SUP-6** Escalate: the actor stops like in **SUP-7** with `StopReason.Directive`, and the runtime emits `Escalated { actor, error }`. An observer of the event sink handles the escalation. There is no parent actor in v0.1.
+- **SUP-8** `Supervision.stopping`, `restarting` and `escalating` make a `Transient` child. `with_child` changes only `child`.
+- **SUP-9** A `Temporary` child is never restarted: a `Restart` directive of a declared error becomes `Stop`, and the actor stops with `StopReason.Directive`.
+- **SUP-10** A `Permanent` child restarts after `Next.Stop`, inside the limit (**SUP-5**). A `Transient` or `Temporary` child stops with `StopReason.Requested`.
+- The restart times and the limit use the monotonic clock of the worker (`std.perf.now_ns`). The time of a restart falls out of the window when it is `window_ms` old.
+- The runtime emits no event yet. Issue #8 adds the events that **SUP-4**, **SUP-6** and **SUP-7** name. A restart, a stop and an escalation are visible now through the mailbox, the refs and the notices of section 3.7a.
 - **SUP-7** Stop: the runtime closes the mailbox, passes each pending message to `dead_letter` in mailbox order exactly once, and emits `DeadLetter` for each. The `dead_letter` function ends each `Reply` in its message with `Reply.cancel`, so each asker gets `Abandoned`. Then the runtime emits `Stopped { reason }`. Later sends return `Stopped`.
+
+### 3.7a Lifecycle and watch (`lifecycle.blood`)
+
+```blood
+pub struct StopNotice { actor: ActorId, reason: StopReason }
+
+pub enum WatchError { TargetStopped, WatcherStopped }
+
+pub fn Ref.stop<M: ?Discard + std.Portable>(r: Ref<M>) -> ()
+
+pub fn Ref.watch<N: ?Discard + std.Portable, M: ?Discard + std.Portable>(target: Ref<N>, watcher: Ref<M>) -> Result<(), WatchError>
+```
+
+| Item | Purpose | Conditions | Ownership |
+|---|---|---|---|
+| `StopNotice` | What a watcher learns: which actor stopped and why. | `reason` is the `StopReason` of the stop. | Copy. |
+| `WatchError` | Why a watch was not set. `TargetStopped`: the target has stopped. `WatcherStopped`: the watcher has stopped. | The check of the watcher comes first. | Copy. |
+| `Ref.stop` | Asks the actor to stop. | It returns at once, and it does nothing for an actor that has stopped. | Borrows the ref. |
+| `Ref.watch` | Makes `watcher` get a notice when `target` stops. | The watcher needs `on_stopped` in its spec. Each call adds one watch. | Borrows both refs. |
+
+- **LIF-1** `Ref.stop` is like a message from the caller: the actor handles the messages that were in its mailbox before the call, and then stops with `StopReason.Requested` and follows **SUP-7**. A message that arrives later goes to `dead_letter`. Each later `Ref.stop` does nothing.
+- **LIF-2** When a watched actor stops, the runtime gives each watcher one notice `StopNotice { actor: target id, reason }` after the actor has closed its mailbox and has passed its pending messages to `dead_letter`. The watcher gets the message that its `on_stopped` makes, in its own mailbox. The notice of a watch that the watcher set twice comes twice.
+- **LIF-3** `Ref.watch` returns `Err(WatcherStopped)` when the watcher has stopped, and then `Err(TargetStopped)` when the target has stopped. The watch is not set.
+- **LIF-4** The runtime puts the notice message into the mailbox of the watcher like `Ref.try_tell`. When it does not fit, or when the watcher has stopped, the runtime passes it to the `dead_letter` of the watcher. `Activation.run` of the notice then returns `Stopped { dead_letters: 1 }`, and otherwise `Done`. When `on_stopped` gives `None`, the notice is not sent.
+- **LIF-5** A restart sends no notice, because the actor continues. `System.run` sends no notice when it stops the actors at the end.
+- **LIF-6** `Ref.stop` stops a `Permanent` child too. The restart types do not apply to it.
 
 ### 3.8 Zero-copy sharing (`sharing.blood`)
 
