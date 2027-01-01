@@ -341,6 +341,10 @@ check(
   for (const bad of ["composer-1", "composer-2.5", "composer-3", "Composer-4", "cursor-composer", "claude-opus-5-6-high-fast", "gpt-6.3-astra-high-fast"])
     check("fallback models: reject " + bad, isDisallowedCursorModel(bad));
   check(
+    "main: branch protection starts after CI issue #2",
+    main.includes("if (issueIsOpen(2)) return;") && !main.includes("if (issueIsOpen(1)) return;"),
+  );
+  check(
     "main: implementer models remain restricted",
     main.includes("CURSOR_MODELS.some(isDisallowedCursorModel)") &&
       main.includes("isDisallowedCursorModel(CURSOR_REVIEW_DEFAULT)"),

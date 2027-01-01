@@ -1016,13 +1016,21 @@ function finishGreenPr(
   return "waiting";
 }
 
-// Branch protection starts after the CI issue (#1) is merged.
-let protectionDone = false;
+// Branch protection starts after the CI issue (#2) is merged.
+// Apply it again when a later issue (for example #18) changes the protection script.
+let protectionApplied: string | undefined;
 function ensureProtection(): void {
-  if (protectionDone) return;
-  if (issueIsOpen(1)) return;
-  sh("bash", ["scripts/protect-main.sh"]);
-  protectionDone = true;
+  if (issueIsOpen(2)) return;
+  const script = "scripts/protect-main.sh";
+  let content: string;
+  try {
+    content = readFileSync(script, "utf8");
+  } catch {
+    throw new Error("CI issue #2 is closed, but scripts/protect-main.sh is missing.");
+  }
+  if (protectionApplied === content) return;
+  sh("bash", [script]);
+  protectionApplied = content;
 }
 
 // ---------------------------------------------------------------------------
