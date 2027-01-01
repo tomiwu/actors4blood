@@ -67,7 +67,7 @@ pub struct ContextSpec { name: str, kind: ContextKind, workers: u64 }
 | Item | Purpose | Conditions | Ownership |
 |---|---|---|---|
 | `DEFAULT_CONTEXT`, `BLOCKING_CONTEXT` | Names of the two standard contexts. | None. | Static text. |
-| `MAX_WORKERS` | Maximum of all workers of a system. It is below the limit of about 253 waiting tasks. | None. | Constant. |
+| `MAX_WORKERS` | Maximum of all workers of a system. The value is 253, the known limit of waiting tasks. | None. | Constant. |
 | `ContextKind` | `Default` runs actors. `Blocking` runs slow work. | None. | Copy. |
 | `ContextSpec` | One named group of worker tasks. | `workers` is at least 1. The name is unique in a system. | Owns its name. |
 
@@ -462,6 +462,7 @@ A protobuf codec (`pkg/proto`, `bproto`) is a later `impl Codec<M>` in its own p
 - Each package has a file `src/*_contract_tests.blood`: `core_contract_tests.blood`, `testkit_contract_tests.blood` and `bench_contract_tests.blood`. Each test is named `contract <ID>: <rule>`.
 - The tests run now in the CI job `test` with `blood test`, and in `bash scripts/precommit.sh`. No step skips them.
 - A test whose name ends with `[pending]` checks that the stub still returns `NotImplemented`. It passes today, and it fails when the implementation replaces the stub. The implementation issue of the module then replaces the body with the real check of the rule and removes `[pending]` from the name.
+- A pending test of the testkit calls the testkit API of its rule. When that call needs a running `System` and `System.start` still returns `NotImplemented`, the test accepts that error.
 - A test without `[pending]` checks the real behavior now.
 - `scripts/check_contracts.py` runs in the CI job `lint` (through `scripts/check_repo.py`). It fails when a rule of this document has no test, when a test names no rule, when a `pub` item and this document differ, or when the public signatures changed without a new ADR.
 

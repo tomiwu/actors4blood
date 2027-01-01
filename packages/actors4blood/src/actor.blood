@@ -21,5 +21,8 @@ pub fn ActorSpec.new<S, M>(
     handle: fn(move S, move M) -> Result<Next<S>, ActorError>,
     dead_letter: fn(move M) -> (),
 ) -> ActorSpec<S, M> {
-    ActorSpec { name, context: DEFAULT_CONTEXT.clone(), capacity: DEFAULT_MAILBOX_CAPACITY, supervision: Supervision.stopping(), init, handle, dead_letter }
+    ActorSpec {
+        name, context: DEFAULT_CONTEXT.clone(), capacity: DEFAULT_MAILBOX_CAPACITY,
+        supervision: Supervision.stopping(), init, handle, dead_letter,
+    }
 }

@@ -145,6 +145,10 @@ class ContractsTest(unittest.TestCase):
             "pub enum E { A }", "pub struct S<T> { n: u64 }",
             "pub fn S.f<T>(move x: T, n: u64) -> u64 needs { X } fails { E }", "pub trait C<M>", "pub trait C<M> :: fn g(c: Self) -> u64"])
 
+    def test_a_priv_field_with_a_function_type_is_not_part_of_the_signature(self):
+        src = "pub struct S { priv handle: fn(move u64, move u64) -> u64, n: u64 }\n"
+        self.assertEqual(k.signatures(src), ["pub struct S { n: u64 }"])
+
     def test_a_documented_source_passes(self):
         self.assertEqual(k.check_signatures(contract_texts()), [])
 
@@ -170,6 +174,20 @@ class ContractsTest(unittest.TestCase):
         self.assertTrue(k.check_tests(contract_texts(tests='test "contract AAA-1: a" { }\ntest "contract AAA-2: b" { }\n')))
         self.assertTrue(k.check_tests(contract_texts(tests='test "contract AAA-1: a" { }\ntest "other" { }\n')))
         self.assertTrue(k.check_tests(contract_texts(tests='test "contract AAA-1: a" { }\ntest "contract AAA-1: b" { }\n')))
+
+    def test_testkit_contract_tests_must_call_the_testkit_api(self):
+        k.PACKAGES = ["packages/actors4blood-testkit"]
+        texts = {
+            "docs/contracts.md": "## 4. Package `packages/actors4blood-testkit`\n\n- **TKT-1** rule\n",
+            "packages/actors4blood-testkit/src/testkit_contract_tests.blood":
+                'test "contract TKT-1: rule [pending]" { assert true }\n',
+        }
+        self.assertTrue(k.check_tests(texts))
+        texts["packages/actors4blood-testkit/src/testkit_contract_tests.blood"] = (
+            'test "contract TKT-1: rule [pending]" {\n'
+            "    Probe.spawn(mut sys)\n    Probe.expect(mut p, 1)\n    Probe.close(move p)\n"
+            "    run_until_idle(mut sys)\n    EventLog.take()\n}\n")
+        self.assertEqual(k.check_tests(texts), [])
 
 
 class StubRulesTest(unittest.TestCase):

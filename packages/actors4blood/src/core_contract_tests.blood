@@ -238,7 +238,7 @@ test "contract CHK-2: take hands out the parts in order and then fails with AllI
 
 test "contract CHK-3: join puts a part back and refuses a foreign part with the part returned [pending]" {
     let c = chunked()
-    assert (Chunked.join(mut c, part()) is .Err(r) && r.value.items.len() == 2)
+    assert (Chunked.join(mut c, part()) is .Err(r) && r.error == ChunkError.NotImplemented && r.value.items.len() == 2)
     let Chunked { id } = move c
 }
 

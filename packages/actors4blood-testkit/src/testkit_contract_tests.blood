@@ -1,30 +1,93 @@
 namespace actors4blood_testkit
 
-priv fn no_system_yet() -> bool needs { std.tasks.Tasks, actors4blood.EventSink } {
-    match try actors4blood.System.start(actors4blood.SystemConfig.standard(1, 1)) {
-        .Err(e) => e == actors4blood.SystemError.NotImplemented,
-        .Ok(sys) => { let _ = try actors4blood.System.shutdown(move sys); false },
+priv fn start() -> Result<actors4blood.System, actors4blood.SystemError>
+    needs { std.tasks.Tasks, actors4blood.EventSink } {
+    try actors4blood.System.start(actors4blood.SystemConfig.standard(1, 1))
+}
+
+priv fn stop(move sys: actors4blood.System) -> () needs { std.tasks.Tasks, actors4blood.EventSink } {
+    let _ = try actors4blood.System.shutdown(move sys)
+}
+
+priv fn start_is_pending(e: actors4blood.SystemError) -> bool { e == actors4blood.SystemError.NotImplemented }
+
+priv fn close_probe(move p: Probe<u64>) -> () { let _ = Probe.close(move p) }
+
+priv fn spawn_is_pending() -> bool needs { std.tasks.Tasks, actors4blood.EventSink } {
+    match start() {
+        .Err(e) => start_is_pending(e),
+        .Ok(sys) => {
+            let pending = match Probe.spawn<u64>(mut sys) {
+                .Err(e) => e == TestkitError.NotImplemented,
+                .Ok(p) => { let _ = Probe.target(p); close_probe(move p); false },
+            }
+            stop(move sys)
+            pending
+        },
+    }
+}
+
+priv fn expect_is_pending() -> bool needs { std.tasks.Tasks, actors4blood.EventSink } {
+    match start() {
+        .Err(e) => start_is_pending(e),
+        .Ok(sys) => {
+            let pending = match Probe.spawn<u64>(mut sys) {
+                .Err(e) => e == TestkitError.NotImplemented,
+                .Ok(p) => {
+                    let pending = Probe.expect<u64>(mut p, 10) is .Err(.NotImplemented)
+                    close_probe(move p)
+                    pending
+                },
+            }
+            stop(move sys)
+            pending
+        },
+    }
+}
+
+priv fn close_is_pending() -> bool needs { std.tasks.Tasks, actors4blood.EventSink } {
+    match start() {
+        .Err(e) => start_is_pending(e),
+        .Ok(sys) => {
+            let pending = match Probe.spawn<u64>(mut sys) {
+                .Err(e) => e == TestkitError.NotImplemented,
+                .Ok(p) => Probe.close(move p) is .Err(.NotImplemented),
+            }
+            stop(move sys)
+            pending
+        },
+    }
+}
+
+priv fn idle_is_pending() -> bool needs { std.tasks.Tasks, actors4blood.EventSink } {
+    match start() {
+        .Err(e) => start_is_pending(e),
+        .Ok(sys) => {
+            let pending = run_until_idle(mut sys) is .Err(.NotImplemented)
+            stop(move sys)
+            pending
+        },
     }
 }
 
 test "contract TKT-1: a probe spawns on a system and reports its ref [pending]" {
-    provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } { assert no_system_yet() }
+    provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } { assert spawn_is_pending() }
 }
 
 test "contract TKT-2: expect returns the next message in arrival order [pending]" {
-    provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } { assert no_system_yet() }
+    provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } { assert expect_is_pending() }
 }
 
 test "contract TKT-3: expect fails with Timeout when no message arrives in time [pending]" {
-    provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } { assert no_system_yet() }
+    provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } { assert expect_is_pending() }
 }
 
 test "contract TKT-4: close returns the unread messages and loses none [pending]" {
-    provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } { assert no_system_yet() }
+    provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } { assert close_is_pending() }
 }
 
 test "contract TKT-5: run_until_idle returns when no mailbox holds a message and no handler runs [pending]" {
-    provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } { assert no_system_yet() }
+    provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } { assert idle_is_pending() }
 }
 
 test "contract TKT-6: the memory event log records the events in sequence order and take empties it [pending]" {

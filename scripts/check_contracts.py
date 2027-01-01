@@ -9,6 +9,9 @@ ADR = re.compile(r"docs/adr/(\d{4})-[\w-]+\.md")
 CONTRACT_ID = re.compile(r"\*\*([A-Z]{3}-\d+)\*\*")
 TEST_ID = re.compile(r'^test "contract ([A-Z]{3}-\d+): ', re.M)
 TEST_NAME = re.compile(r'^test "([^"]*)"', re.M)
+TESTKIT_PENDING_CALLS = [
+    "Probe.spawn", "Probe.expect", "Probe.close", "run_until_idle(", "EventLog.take(",
+]
 PUB_ITEM = re.compile(r"^(?:pub (?:linear |shareable |extern )*(?:fn|struct|enum|trait|service|layer|const|type)\b|impl\b)")
 BODY_ITEM = re.compile(r"^(?:pub (?:shareable )?(?:trait|service)\b)")
 FENCE = re.compile(r"^```(\w*)\s*$")
@@ -29,9 +32,35 @@ def normalize(text):
     return re.sub(r"\s+", " ", re.sub(r"\(\s+", "(", re.sub(r",\s*\)", ")", text))).strip().removesuffix(";").strip()
 
 
+def strip_priv_fields(text):
+    """Remove each `priv` field and its type. Nested commas in the type stay inside the field."""
+    out, i = [], 0
+    while True:
+        m = re.search(r"\bpriv\s+\w+\s*:", text[i:])
+        if not m:
+            return "".join(out) + text[i:]
+        out.append(text[i:i + m.start()])
+        j, depth = i + m.end(), 0
+        while j < len(text):
+            if text.startswith("->", j):
+                j += 2
+                continue
+            c = text[j]
+            if c in "<({[":
+                depth += 1
+            elif c == "}" and depth == 0:
+                break
+            elif c in ">)}]" and depth:
+                depth -= 1
+            elif c == "," and depth == 0:
+                break
+            j += 1
+        i = j
+
+
 def type_definition(text):
     """A struct or enum with its public fields or variants. The stub marker NotImplemented and priv fields are not part of the contract."""
-    return normalize(re.sub(r"\bpriv\s+\w+:\s*\S+|\bNotImplemented\b", " ", text.replace(",", " ")))
+    return normalize(re.sub(r"\bNotImplemented\b", " ", strip_priv_fields(text).replace(",", " ")))
 
 
 def span_at(lines, start, opener, closer):
@@ -141,7 +170,16 @@ def check_tests(texts):
         errors += [f"{package}: contract test {i} is defined twice" for i in sorted({i for i in named if named.count(i) > 1})]
         errors += [f"{p}: test name must start with 'contract <ID>: ': {n}" for p, t in files.items()
                    for n in TEST_NAME.findall(t) if not re.match(r"contract [A-Z]{3}-\d+: ", n)]
+        errors += pending_api_errors(package, files)
     return errors
+
+
+def pending_api_errors(package, files):
+    """Testkit contract tests must call the testkit API. A check of System.start is not a test of the testkit stub."""
+    if package != "packages/actors4blood-testkit":
+        return []
+    text = "\n".join(files.values())
+    return [f"{package}: contract tests must call {name.rstrip('(')}" for name in TESTKIT_PENDING_CALLS if name not in text]
 
 
 def check(texts):
