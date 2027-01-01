@@ -94,9 +94,11 @@ if [ "${LOOP_WORKERS}" != "1" ]; then
   echo "LOOP_WORKERS must be 1 unless a dated owner rule says otherwise" >&2
   exit 1
 fi
-# Owner rule 2027-01-01: Claude Code is primary. Cursor CLI fallback chain on a Claude limit.
+# Claude Code is primary. Cursor CLI fallback chain on a Claude limit.
 export AGENT_PRIMARY=claude
-export CURSOR_FALLBACK=1
+# Owner rule 2027-01-01: wait for the Claude reset. No extra cost.
+# Set CURSOR_FALLBACK=1 to enable the Cursor fallback authors again. The Grok reviewer does not depend on this switch.
+export CURSOR_FALLBACK="${CURSOR_FALLBACK:-0}"
 export CLAUDE_MODEL="${CLAUDE_MODEL:-claude-sonnet-5-5}"
 export REVIEW_MODEL="${REVIEW_MODEL:-claude-opus-5-5}"
 export CURSOR_MODELS="${CURSOR_MODELS:-claude-opus-5-6-high,gpt-6.3-astra-high}"

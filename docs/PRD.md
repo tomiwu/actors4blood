@@ -114,7 +114,9 @@ GATE=github. GitHub Actions runs the jobs, and branch protection on main require
 
 - Claude Code writes the code (`CLAUDE_CODE_OAUTH_TOKEN`).
 - The reviewer is the Cursor CLI with `grok-4.7-high`. This is an owner decision for this repo. It overrides the blueprint line that does not recommend Grok for review. `grok-5` replaces it when it is available.
-- Claude limit fallback for the author (owner rule 2027-01-01, replaces the blueprint v0.4 fallback order): the local Cursor CLI uses `claude-opus-5-6-high`, then `gpt-6.3-astra-high`. The loop goes back to Claude Code after the limit resets.
+- When Claude Code reaches its limit, the loop waits for the Claude reset (owner rule 2027-01-01). This avoids extra cost. The Cursor weekly usage for the fallback author models is used up.
+- Claude limit fallback for the author is disabled by default (`CURSOR_FALLBACK=0`). Set `CURSOR_FALLBACK=1` to enable the local Cursor CLI with `claude-opus-5-6-high`, then `gpt-6.3-astra-high`. The loop goes back to Claude Code after the limit resets. This switch does not disable the Cursor CLI Grok reviewer.
+- `ActionRequiredError` with "not included in your weekly usage" from any Cursor model is a Cursor usage limit. It is not a Claude limit and not a code failure. The loop does not count it as an issue failure.
 - Reviewer order: `grok-5-high` when available, else `grok-4.7-high`.
 - No agent uses Composer (any version) or a `-fast` model variant. The fallback author chain does not use Grok models.
 
