@@ -23,6 +23,7 @@ python3 scripts/check_repo.py
 
 step "test"
 blood test
+scripts/repeat-tests.sh
 python3 scripts/check_repo_test.py
 python3 scripts/bench_compare_test.py
 [ -x .sandcastle/node_modules/.bin/tsx ] || npm ci --no-audit --no-fund --prefix .sandcastle

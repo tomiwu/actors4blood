@@ -3,25 +3,73 @@ namespace actors4blood
 @derive(Copy)
 pub struct Ref<M> { priv id: ActorId, priv order: Order }
 
-pub linear struct Reply<R> { priv id: u64 }
+pub linear struct Reply<R> { priv sink: std.sync.Sink<R> }
 
 pub enum AskFailure<M> { NotSent { msg: M, reason: RejectReason }, Unanswered { error: AskError } }
 
 pub fn Ref.id<M>(r: Ref<M>) -> ActorId { r.id }
 
-pub fn Ref.tell<M>(r: Ref<M>, move msg: M) -> Result<(), Rejected<M>> { .Err(Rejected { msg, reason: .NotImplemented }) }
-
-pub fn Ref.try_tell<M>(r: Ref<M>, move msg: M) -> Result<(), Rejected<M>> { .Err(Rejected { msg, reason: .NotImplemented }) }
-
-pub fn Ref.ask<M, R>(r: Ref<M>, make: (move Reply<R>) -> M, timeout_ms: u64) -> Result<R, AskFailure<M>> needs { std.tasks.Tasks } {
-    .Err(.Unanswered { error: .NotImplemented })
+pub fn Ref.tell<M: ?Discard + std.Portable>(r: Ref<M>, move msg: M) -> Result<(), Rejected<M>> {
+    let .Some(mail) = share_mail<M>(r.order.mail) else { return .Err(Rejected { msg, reason: .Stopped }) }
+    let sent = match move mail.mailbox.send(move msg) {
+        .Ok(_) => notify(mail, r.order),
+        .Err(e) => .Err(rejected(move e)),
+    }
+    drop_mail(move mail)
+    sent
 }
 
-pub fn Reply.send<R>(move r: Reply<R>, move value: R) -> Result<(), Rejected<R>> {
-    let Reply { id } = move r
-    .Err(Rejected { msg: value, reason: .NotImplemented })
+pub fn Ref.try_tell<M: ?Discard + std.Portable>(r: Ref<M>, move msg: M) -> Result<(), Rejected<M>> {
+    while true {
+        match move lease_mail<M>(r.order.mail) {
+            .Claimed(held) => {
+                let (lease, open) = move held
+                let sent = deliver(open, r.order, move msg)
+                std.hot.box_restore(move lease, move open)
+                return sent
+            },
+            .Busy => { },
+            .Invalid => { break },
+        }
+    }
+    .Err(Rejected { msg, reason: .Stopped })
 }
 
-pub fn Reply.cancel<R>(move r: Reply<R>) -> () {
-    let Reply { id } = move r
+priv fn timeout_ns(timeout_ms: u64) -> u64 { timeout_ms.saturating_mul(1000000) }
+
+priv fn settle<R>(move first: Result<R, std.sync.RecvTimeoutError>, move late: Vec<R>) -> Result<R, AskError> {
+    match move first {
+        .Ok(value) => .Ok(value),
+        .Err(e) => if e == .Closed { .Err(.Abandoned) } else { (try late.pop()).map_err({ move _e => AskError.Timeout }) },
+    }
+}
+
+pub fn Ref.ask<M: ?Discard + std.Portable, R: std.Portable>(
+    r: Ref<M>, make: (move Reply<R>) -> M, timeout_ms: u64,
+) -> Result<R, AskFailure<M>> needs { std.tasks.Tasks } {
+    let answers = std.sync.Channel.new<R>(1)
+    let sent = Ref.try_tell(r, make(Reply { sink: answers.sink() }))
+    if move sent is .Err(Rejected { msg, reason }) {
+        std.sync.Channel.release(move answers)
+        return .Err(.NotSent { msg, reason })
+    }
+    let first = answers.recv_timeout(timeout_ns(timeout_ms))
+    match move settle(move first, std.sync.Channel.into_vec(move answers)) {
+        .Ok(value) => .Ok(value),
+        .Err(error) => .Err(.Unanswered { error }),
+    }
+}
+
+pub fn Reply.send<R: std.Portable>(move r: Reply<R>, move value: R) -> Result<(), Rejected<R>> {
+    let Reply { sink } = move r
+    defer std.sync.Sink.release(move sink)
+    match move sink.try_send(move value) {
+        .Ok(_) => .Ok(()),
+        .Err(.Full { item } | .Closed { item }) => .Err(Rejected { msg: item, reason: .Gone }),
+    }
+}
+
+pub fn Reply.cancel<R: std.Portable>(move r: Reply<R>) -> () {
+    let Reply { sink } = move r
+    std.sync.Sink.release(move sink)
 }
