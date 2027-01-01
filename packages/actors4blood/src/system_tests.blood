@@ -119,11 +119,15 @@ priv fn meetings(move config: SystemConfig, first: str, second: str) -> (Vec<boo
     defer std.sync.Shared.release(move latch)
     defer std.sync.Channel.release(move met)
     System.run(move config, crew) { mut sys =>
-        let results: Vec<bool> = []
+        let invited = 0u64
         for context in [first.clone(), second.clone()] {
-            if (try System.spawn(mut sys, worker_on(context))) is .Ok(r) && invite(r, latch, met) { results.push(true) }
+            if (try System.spawn(mut sys, worker_on(context))) is .Ok(r) && invite(r, latch, met) { invited = invited + 1 }
         }
-        [met.recv() ?? false for _ in results]
+        let seen: Vec<bool> = []
+        for _ in 0..invited {
+            if (try met.recv()) is .Ok(v) { seen.push(v) }
+        }
+        seen
     }?
 }
 
@@ -155,7 +159,7 @@ test "shutdown passes every pending message to dead_letter" {
         defer std.sync.Channel.release(move full)
         let (filled, report) = System.run(SystemConfig.standard(1, 1), crew) { mut sys =>
             match try System.spawn(mut sys, worker()) {
-                .Ok(a) => send(a, .Fill { me: a, full: full.sink() }) == .None && (full.recv() ?? false),
+                .Ok(a) => send(a, .Fill { me: a, full: full.sink() }) == .None && (try full.recv()) is .Ok(true),
                 .Err(_) => false,
             }
         }?
