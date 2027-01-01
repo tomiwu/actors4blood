@@ -9,18 +9,29 @@ pub struct Rejected<M> { msg: M, reason: RejectReason }
 
 priv linear struct Mailbox<M> { queue: std.sync.Channel<M>, room: std.sync.Shared<std.sync.Semaphore> }
 
-priv linear struct Mail<M> { mailbox: std.sync.Sink<M>, room: std.sync.Shared<std.sync.Semaphore>, inbox: std.sync.Sink<Order> }
+priv linear struct Mail<M> {
+    mailbox: std.sync.Sink<M>, room: std.sync.Shared<std.sync.Semaphore>, inbox: std.sync.Sink<Activation>,
+    watchers: Vec<Watcher>, late: std.sync.Sink<Activation>, closed: bool, missed: u64,
+}
 
 priv fn new_mailbox<M: ?Discard + std.Portable>(capacity: u64) -> Mailbox<M> {
     Mailbox { queue: std.sync.Channel.new<M>(capacity), room: std.sync.Shared.new(std.sync.Semaphore.new(capacity)) }
 }
 
-priv fn mail_to<M: ?Discard + std.Portable>(m: Mailbox<M>, move inbox: std.sync.Sink<Order>) -> Mail<M> {
-    Mail { mailbox: m.queue.sink(), room: m.room.share(), inbox }
+priv fn mail_to<M: ?Discard + std.Portable>(
+    m: Mailbox<M>, move inbox: std.sync.Sink<Activation>, move late: std.sync.Sink<Activation>,
+) -> Mail<M> {
+    Mail {
+        mailbox: m.queue.sink(), room: m.room.share(), inbox,
+        watchers: Vec.new_linear<Watcher>(), late, closed: false, missed: 0,
+    }
 }
 
 priv fn copy_mail<M: ?Discard + std.Portable>(m: Mail<M>) -> Mail<M> {
-    Mail { mailbox: m.mailbox.share(), room: m.room.share(), inbox: m.inbox.share() }
+    Mail {
+        mailbox: m.mailbox.share(), room: m.room.share(), inbox: m.inbox.share(),
+        watchers: Vec.new_linear<Watcher>(), late: m.late.share(), closed: m.closed, missed: 0,
+    }
 }
 
 priv fn free_place(room: std.sync.Shared<std.sync.Semaphore>) -> () { std.sync.Shared.with(room, { r => r.release(1) }) }
@@ -46,16 +57,22 @@ priv fn lease_mail<M: ?Discard + std.Portable>(mail: u64) -> std.hot.BoxClaim<(s
 }
 
 priv fn drop_mail<M: ?Discard + std.Portable>(move m: Mail<M>) -> () {
-    let Mail { mailbox, room, inbox } = move m
+    let Mail { mailbox, room, inbox, watchers, late, closed: _, missed: _ } = move m
+    Vec.drain_with(move watchers) { move w => release_watcher(move w) }
     std.sync.Sink.release(move mailbox)
     std.sync.Shared.release(move room)
     std.sync.Sink.release(move inbox)
+    std.sync.Sink.release(move late)
+}
+
+priv fn wake_waiters(room: std.sync.Shared<std.sync.Semaphore>) -> () {
+    std.sync.Shared.with(room, { r => if r.available_permits() == 0 { r.release(1) } })
 }
 
 // A closed mailbox wakes one waiting sender. Each refused sender frees its place again and so wakes the next one.
 priv fn release_mail<M: ?Discard + std.Portable>(move m: Mail<M>) -> () {
     std.sync.Sink.close(m.mailbox)
-    std.sync.Shared.with(m.room, { r => if r.available_permits() == 0 { r.release(1) } })
+    wake_waiters(m.room)
     drop_mail(move m)
 }
 
@@ -69,13 +86,49 @@ priv fn open_mail<M: ?Discard + std.Portable>(move m: Mail<M>) -> Option<u64> {
     }
 }
 
-priv fn close_mail<M: ?Discard + std.Portable>(mail: u64) -> () {
+priv fn retire_mail<M: ?Discard + std.Portable>(mail: u64) -> (Vec<Watcher>, u64) {
     while true {
         match move lease_mail<M>(mail) {
             .Claimed(held) => {
                 let (lease, open) = move held
                 std.hot.box_retire(move lease)
-                return release_mail(move open)
+                let watchers = std.mem.replace(mut open.watchers, Vec.new_linear<Watcher>())
+                let missed = open.missed
+                release_mail(move open)
+                return (watchers, missed)
+            },
+            .Busy => { },
+            .Invalid => { break },
+        }
+    }
+    (Vec.new_linear<Watcher>(), 0)
+}
+
+priv fn note_miss<M: ?Discard + std.Portable>(mail: u64) -> () {
+    while true {
+        match move lease_mail<M>(mail) {
+            .Claimed(held) => {
+                let (lease, open) = move held
+                open.missed = open.missed + 1
+                std.hot.box_restore(move lease, move open)
+                return
+            },
+            .Busy => { },
+            .Invalid => { return },
+        }
+    }
+}
+
+priv fn close_mail<M: ?Discard + std.Portable>(mail: u64) -> () {
+    while true {
+        match move lease_mail<M>(mail) {
+            .Claimed(held) => {
+                let (lease, open) = move held
+                std.sync.Sink.close(open.mailbox)
+                wake_waiters(open.room)
+                open.closed = true
+                std.hot.box_restore(move lease, move open)
+                return
             },
             .Busy => { },
             .Invalid => { return },
@@ -106,19 +159,36 @@ priv fn share_mail<M: ?Discard + std.Portable>(mail: u64) -> Option<Mail<M>> {
     .None
 }
 
-priv fn notify<M: ?Discard + std.Portable>(m: Mail<M>, order: Order) -> Result<(), Rejected<M>> {
-    let _ = m.inbox.try_send(order)
-    .Ok(())
-}
+priv fn wake<M: ?Discard + std.Portable>(m: Mail<M>, a: Activation) -> () { let _ = m.inbox.try_send(a) }
 
 priv fn deliver<M: ?Discard + std.Portable>(m: Mail<M>, order: Order, move msg: M, timeout_ms: u64) -> Result<(), Rejected<M>> {
+    if m.closed { return .Err(Rejected { msg, reason: .Stopped }) }
     let wait = std.time.nanos(timeout_ns(timeout_ms))
     if !std.sync.Shared.with(m.room, { r => r.acquire_timeout(1, wait) }) { return .Err(Rejected { msg, reason: .Full }) }
     match move m.mailbox.try_send(move msg) {
-        .Ok(_) => notify(m, order),
+        .Ok(_) => {
+            wake(m, Activation { order, phase: .Handle })
+            .Ok(())
+        },
         .Err(e) => {
             free_place(m.room)
             .Err(rejected(move e))
         },
     }
+}
+
+priv fn try_deliver<M: ?Discard + std.Portable>(move order: Order, move msg: M) -> Result<(), Rejected<M>> {
+    while true {
+        match move lease_mail<M>(order.mail) {
+            .Claimed(held) => {
+                let (lease, open) = move held
+                let sent = deliver(open, order, move msg, 0)
+                std.hot.box_restore(move lease, move open)
+                return sent
+            },
+            .Busy => { },
+            .Invalid => { break },
+        }
+    }
+    .Err(Rejected { msg, reason: .Stopped })
 }

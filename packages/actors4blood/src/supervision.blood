@@ -4,9 +4,15 @@ namespace actors4blood
 pub enum Directive { Restart, Stop, Escalate }
 
 @derive(Copy, Eq, Show)
+pub enum ChildRestart { Permanent, Transient, Temporary }
+
+@derive(Copy, Eq, Show)
 pub struct RestartLimit { max: u64, window_ms: u64 }
 
-pub struct Supervision { decide: fn(ActorError) -> Directive, limit: RestartLimit }
+pub struct Supervision { decide: fn(ActorError) -> Directive, limit: RestartLimit, child: ChildRestart }
+
+@derive(Eq, Show)
+priv struct Ruling { directive: Directive, reason: StopReason, history: Vec<u64> }
 
 priv fn stop_always(e: ActorError) -> Directive { .Stop }
 
@@ -14,8 +20,43 @@ priv fn restart_always(e: ActorError) -> Directive { .Restart }
 
 priv fn escalate_always(e: ActorError) -> Directive { .Escalate }
 
-pub fn Supervision.stopping() -> Supervision { Supervision { decide: stop_always, limit: RestartLimit { max: 0, window_ms: 0 } } }
+priv fn no_limit() -> RestartLimit { RestartLimit { max: 0, window_ms: 0 } }
 
-pub fn Supervision.restarting(limit: RestartLimit) -> Supervision { Supervision { decide: restart_always, limit } }
+priv fn supervised(decide: fn(ActorError) -> Directive, limit: RestartLimit) -> Supervision {
+    Supervision { decide, limit, child: .Transient }
+}
 
-pub fn Supervision.escalating() -> Supervision { Supervision { decide: escalate_always, limit: RestartLimit { max: 0, window_ms: 0 } } }
+pub fn Supervision.stopping() -> Supervision { supervised(stop_always, no_limit()) }
+
+pub fn Supervision.restarting(limit: RestartLimit) -> Supervision { supervised(restart_always, limit) }
+
+pub fn Supervision.escalating() -> Supervision { supervised(escalate_always, no_limit()) }
+
+pub fn Supervision.with_child(s: Supervision, child: ChildRestart) -> Supervision { Supervision { decide: s.decide, limit: s.limit, child } }
+
+priv fn recent(history: Vec<u64>, now: u64, limit: RestartLimit) -> Vec<u64> {
+    [t for t in history if now.saturating_sub(t) < timeout_ns(limit.window_ms)]
+}
+
+priv fn restart_within(limit: RestartLimit, move history: Vec<u64>, now: u64) -> Ruling {
+    let kept = recent(history, now, limit)
+    if kept.len() < limit.max {
+        kept.push(now)
+        Ruling { directive: .Restart, reason: .Directive, history: kept }
+    } else {
+        Ruling { directive: .Escalate, reason: .Directive, history: kept }
+    }
+}
+
+priv fn ruled(s: Supervision, directive: Directive, reason: StopReason, move history: Vec<u64>, now: u64) -> Ruling {
+    if directive == .Restart { restart_within(s.limit, history, now) } else { Ruling { directive, reason, history } }
+}
+
+priv fn on_error(s: Supervision, e: ActorError, move history: Vec<u64>, now: u64) -> Ruling {
+    let directive = (s.decide)(e)
+    ruled(s, if s.child == .Temporary && directive == .Restart { .Stop } else { directive }, .Directive, history, now)
+}
+
+priv fn on_exit(s: Supervision, move history: Vec<u64>, now: u64) -> Ruling {
+    ruled(s, if s.child == .Permanent { .Restart } else { .Stop }, .Requested, history, now)
+}

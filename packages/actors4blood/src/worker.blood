@@ -8,36 +8,36 @@ priv fn forks_run_inline() -> bool needs { std.tasks.Tasks } {
     }
 }
 
-priv fn open_inboxes(count: u64) -> Vec<std.sync.Channel<Order>> {
-    let inboxes = Vec.new_linear<std.sync.Channel<Order>>()
-    for _ in 0..count { inboxes.push_linear(std.sync.Channel.new<Order>(0)) }
+priv fn open_inboxes(count: u64) -> Vec<std.sync.Channel<Activation>> {
+    let inboxes = Vec.new_linear<std.sync.Channel<Activation>>()
+    for _ in 0..count { inboxes.push_linear(std.sync.Channel.new<Activation>(0)) }
     inboxes
 }
 
-priv fn sinks_of(inboxes: Vec<std.sync.Channel<Order>>) -> Vec<std.sync.Sink<Order>> {
-    let sinks = Vec.new_linear<std.sync.Sink<Order>>()
+priv fn sinks_of(inboxes: Vec<std.sync.Channel<Activation>>) -> Vec<std.sync.Sink<Activation>> {
+    let sinks = Vec.new_linear<std.sync.Sink<Activation>>()
     for inbox in inboxes { sinks.push_linear(inbox.sink()) }
     sinks
 }
 
-priv fn work(inbox: std.sync.Channel<Order>, roster: Roster) -> () {
+priv fn work(inbox: std.sync.Channel<Activation>, roster: Roster) -> () {
     while true {
         let next = try inbox.recv()
-        let .Ok(order) = next else { return }
-        if inbox.is_closed() { return }
-        let _ = activate(roster, order, .Handle)
+        let .Ok(a) = next else { return }
+        if inbox.is_closed() && a.phase is .Handle { continue }
+        let _ = dispatch(roster, a)
     }
 }
 
-priv fn work_ready(inbox: std.sync.Channel<Order>, roster: Roster) -> u64 {
+priv fn work_ready(inbox: std.sync.Channel<Activation>, roster: Roster) -> u64 {
     let handled: u64 = 0
-    while inbox.try_recv() is .Ok(order) {
-        let _ = activate(roster, order, .Handle)
+    while inbox.try_recv() is .Ok(a) {
+        let _ = dispatch(roster, a)
         handled = handled + 1
     }
     handled
 }
 
-priv fn run_until_quiet(inboxes: Vec<std.sync.Channel<Order>>, roster: Roster) -> () {
+priv fn run_until_quiet(inboxes: Vec<std.sync.Channel<Activation>>, roster: Roster) -> () {
     while inboxes.fold(0u64, { handled, inbox => handled + work_ready(inbox, roster) }) > 0 { }
 }

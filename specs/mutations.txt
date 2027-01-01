@@ -13,5 +13,11 @@ AskReply :: AskReply.cfg :: s/mailbox' = Tail\(mailbox\) \/\\ UNCHANGED <<idle, 
 AskReply :: AskReply.cfg :: s/ \/\\ WF_vars\(Answer \\\/ Cancel\)// :: Temporal propert(y|ies) .*ReplyEnds
 Supervision :: Supervision.restart.cfg :: s/mailbox' = Tail\(mailbox\) \/\\ UNCHANGED status/mailbox' = <<>> \/\\ UNCHANGED status/ :: Invariant ReplyEndsOnce is violated
 Supervision :: Supervision.restart.cfg :: s/restarts < MaxRestarts/restarts <= MaxRestarts/ :: Invariant TypeOK is violated
-Supervision :: Supervision.restart.cfg :: s/WF_vars\(Answer \\\/ Fail\) \/\\ // :: Temporal propert(y|ies) .*ReplyEnds
+Supervision :: Supervision.restart.cfg :: s/WF_vars\(Answer \\\/ Fail \\\/ Exit \\\/ Halt\) \/\\ // :: Temporal propert(y|ies) .*ReplyEnds
 Supervision :: Supervision.stop.cfg :: s/End\(Range\(mailbox\), "Cancelled"\)/End({Head(mailbox)}, "Cancelled")/ :: Invariant ReplyEndsOnce is violated
+Supervision :: Supervision.restart.cfg :: s/notices = 0 \/\\ notices' = 1/notices < 2 \/\\ notices' = notices + 1/ :: Invariant TypeOK is violated
+Supervision :: Supervision.restart.cfg :: s/Notify == \/\\ status \/= "Running" \/\\ /Notify == \/\\ / :: Invariant NoticeAfterStop is violated
+Supervision :: Supervision.restart.cfg :: s/WF_vars\(Notify\)/TRUE/ :: Temporal propert(y|ies) .*StopIsNoticed
+Supervision :: Supervision.restart.cfg :: s/halting \/\\ ahead = 0 \/\\ status' = "Requested"/halting \/\\ status' = "Requested"/ :: Action property HaltWaitsForEarlier is violated
+Supervision :: Supervision.permanent.cfg :: s/Child = "Permanent" \/\\ restarts < MaxRestarts/Child = "Permanent" \/\\ restarts <= MaxRestarts/ :: Invariant TypeOK is violated
+Supervision :: Supervision.temporary.cfg :: s/IF Child = "Temporary" THEN "Stop" ELSE Policy/Policy/ :: Invariant TemporaryNeverRestarts is violated

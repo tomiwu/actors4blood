@@ -1,7 +1,7 @@
 namespace actors4blood
 
 @derive(Copy)
-priv enum Phase { Check, Handle, Close, Drain }
+priv enum Phase { Check, Handle, Close, Drain, Halt, Notice { notice: StopNotice } }
 
 @derive(Copy)
 priv struct Order { role: u64, seat: u64, mail: u64 }
@@ -26,7 +26,9 @@ priv fn roster_of(fill: (mut Roster) -> ()) -> Roster {
 
 priv fn role_index(r: Roster, name: str) -> Option<u64> { r.roles.find_index({ role => role.name == name }) }
 
-priv fn activate(r: Roster, order: Order, phase: Phase) -> Outcome {
-    let run = r.roles[order.role].run
-    run(Activation { order, phase })
+priv fn dispatch(r: Roster, a: Activation) -> Outcome {
+    let run = r.roles[a.order.role].run
+    run(a)
 }
+
+priv fn activate(r: Roster, order: Order, phase: Phase) -> Outcome { dispatch(r, Activation { order, phase }) }

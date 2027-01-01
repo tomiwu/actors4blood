@@ -1,6 +1,6 @@
 namespace actors4blood
 
-priv linear struct Seat<S, M> { mailbox: Mailbox<M>, state: S }
+priv linear struct Seat<S, M> { mailbox: Mailbox<M>, state: S, history: Vec<u64> }
 
 priv fn bury<S, M: ?Discard + std.Portable>(move mailbox: Mailbox<M>, spec: ActorSpec<S, M>) -> Outcome {
     let pending = take_all(move mailbox)
@@ -10,17 +10,18 @@ priv fn bury<S, M: ?Discard + std.Portable>(move mailbox: Mailbox<M>, spec: Acto
 }
 
 priv fn seat_actor<S: std.Portable + std.Storable, M: ?Discard + std.Portable>(
-    move state: S, spec: ActorSpec<S, M>, role: u64, move inbox: std.sync.Sink<Order>,
+    move state: S, spec: ActorSpec<S, M>, role: u64,
+    move inbox: std.sync.Sink<Activation>, move late: std.sync.Sink<Activation>,
 ) -> Option<Order> {
     let mailbox = new_mailbox<M>(spec.capacity)
-    let .Some(mail) = open_mail(mail_to(mailbox, move inbox)) else {
+    let .Some(mail) = open_mail(mail_to(mailbox, move inbox, move late)) else {
         let _ = bury(move mailbox, spec)
         return .None
     }
-    match move std.hot.try_box_new_shared<Seat<S, M>>(move Seat { mailbox, state }) {
+    match move std.hot.try_box_new_shared<Seat<S, M>>(move Seat { mailbox, state, history: [] }) {
         .Ok(seat) => .Some(Order { role, seat, mail }),
         .Err(refused) => {
-            let Seat { mailbox, state: _ } = move refused
+            let Seat { mailbox, state: _, history: _ } = move refused
             close_mail<M>(mail)
             let _ = bury(move mailbox, spec)
             .None
@@ -34,23 +35,48 @@ priv fn stay<S: std.Portable + std.Storable, M: ?Discard + std.Portable>(move le
 }
 
 priv fn leave<S: std.Portable + std.Storable, M: ?Discard + std.Portable>(
-    move lease: std.hot.BoxLease<Seat<S, M>>, move mailbox: Mailbox<M>, mail: u64, spec: ActorSpec<S, M>,
+    move lease: std.hot.BoxLease<Seat<S, M>>, move mailbox: Mailbox<M>, mail: u64, spec: ActorSpec<S, M>, reason: StopReason,
 ) -> Outcome {
-    close_mail<M>(mail)
+    let (watchers, missed) = retire_mail<M>(mail)
     std.hot.box_retire(move lease)
-    bury(move mailbox, spec)
+    let stopped = bury(move mailbox, spec)
+    if reason == .Shutdown { dismiss(move watchers) } else { announce(move watchers, reason) }
+    match stopped {
+        .Stopped { dead_letters } => .Stopped { dead_letters: dead_letters + missed },
+        .Done | .NoActor => stopped,
+    }
+}
+
+priv fn restart<S: std.Portable + std.Storable, M: ?Discard + std.Portable>(
+    move lease: std.hot.BoxLease<Seat<S, M>>, move mailbox: Mailbox<M>, mail: u64, spec: ActorSpec<S, M>, move history: Vec<u64>,
+) -> Outcome {
+    match move (spec.init)() {
+        .Ok(state) => stay(move lease, move Seat { mailbox, state, history }),
+        .Err(_) => leave(move lease, move mailbox, mail, spec, .InitFailed),
+    }
+}
+
+priv fn apply_ruling<S: std.Portable + std.Storable, M: ?Discard + std.Portable>(
+    move lease: std.hot.BoxLease<Seat<S, M>>, move mailbox: Mailbox<M>, mail: u64, spec: ActorSpec<S, M>, move ruling: Ruling,
+) -> Outcome {
+    let Ruling { directive, reason, history } = move ruling
+    match directive {
+        .Restart => restart(move lease, move mailbox, mail, spec, move history),
+        .Stop | .Escalate => leave(move lease, move mailbox, mail, spec, reason),
+    }
 }
 
 priv fn handle_next<S: std.Portable + std.Storable, M: ?Discard + std.Portable>(
     move lease: std.hot.BoxLease<Seat<S, M>>, move seat: Seat<S, M>, mail: u64, spec: ActorSpec<S, M>,
 ) -> Outcome {
-    let Seat { mailbox, state } = move seat
+    let Seat { mailbox, state, history } = move seat
     match move take_next(mailbox) {
         .Some(msg) => match move (spec.handle)(move state, move msg) {
-            .Ok(.Continue { state: next }) => stay(move lease, move Seat { mailbox, state: next }),
-            .Ok(.Stop) | .Err(_) => leave(move lease, move mailbox, mail, spec),
+            .Ok(.Continue { state: next }) => stay(move lease, move Seat { mailbox, state: next, history }),
+            .Ok(.Stop) => apply_ruling(move lease, move mailbox, mail, spec, on_exit(spec.supervision, move history, std.perf.now_ns())),
+            .Err(e) => apply_ruling(move lease, move mailbox, mail, spec, on_error(spec.supervision, e, move history, std.perf.now_ns())),
         },
-        .None => stay(move lease, move Seat { mailbox, state }),
+        .None => stay(move lease, move Seat { mailbox, state, history }),
     }
 }
 
@@ -60,23 +86,50 @@ priv fn visit<S: std.Portable + std.Storable, M: ?Discard + std.Portable>(
     match a.phase {
         .Handle => handle_next(move lease, move seat, a.order.mail, spec),
         .Drain => {
-            let Seat { mailbox, state } = move seat
-            leave(move lease, move mailbox, a.order.mail, spec)
+            let Seat { mailbox, state, history } = move seat
+            leave(move lease, move mailbox, a.order.mail, spec, .Shutdown)
         },
-        .Check | .Close => stay(move lease, move seat),
+        .Halt => {
+            let Seat { mailbox, state, history } = move seat
+            leave(move lease, move mailbox, a.order.mail, spec, .Requested)
+        },
+        .Check | .Close | .Notice { notice: _ } => stay(move lease, move seat),
     }
 }
 
-pub fn Activation.run<S: std.Portable + std.Storable, M: ?Discard + std.Portable>(a: Activation, spec: ActorSpec<S, M>) -> Outcome {
-    if a.phase is .Close {
-        close_mail<M>(a.order.mail)
-        return .Done
-    }
+priv fn claim<S: std.Portable + std.Storable, M: ?Discard + std.Portable>(a: Activation, spec: ActorSpec<S, M>) -> Outcome {
     match move std.hot.try_box_lease<Seat<S, M>>(a.order.seat, std.hot.box_key<Seat<S, M>>()) {
         .Claimed(held) => {
             let (lease, seat) = move held
             visit(a, move lease, move seat, spec)
         },
         .Busy | .Invalid => .NoActor,
+    }
+}
+
+priv fn relay<S: std.Portable + std.Storable, M: ?Discard + std.Portable + std.Storable>(
+    order: Order, spec: ActorSpec<S, M>, move notice: StopNotice,
+) -> Outcome {
+    match move (spec.on_stopped)(move notice) {
+        .Some(msg) => match move try_deliver<M>(move order, move msg) {
+            .Ok(_) => .Done,
+            .Err(Rejected { msg, reason: _ }) => {
+                (spec.dead_letter)(move msg)
+                note_miss<M>(order.mail)
+                .Stopped { dead_letters: 1 }
+            },
+        },
+        .None => .Done,
+    }
+}
+
+pub fn Activation.run<S: std.Portable + std.Storable, M: ?Discard + std.Portable + std.Storable>(a: Activation, spec: ActorSpec<S, M>) -> Outcome {
+    match a.phase {
+        .Close => {
+            close_mail<M>(a.order.mail)
+            .Done
+        },
+        .Notice { notice } => relay(a.order, spec, move notice),
+        _ => claim(a, spec),
     }
 }

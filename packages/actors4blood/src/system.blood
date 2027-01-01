@@ -2,7 +2,10 @@ namespace actors4blood
 
 pub struct SystemConfig { contexts: Vec<ContextSpec> }
 
-pub linear struct System { priv inboxes: Vec<std.sync.Sink<Order>>, priv pools: Vec<Pool>, priv roster: Roster, priv actors: Vec<Order> }
+pub linear struct System {
+    priv inboxes: Vec<std.sync.Sink<Activation>>, priv pools: Vec<Pool>, priv roster: Roster, priv actors: Vec<Order>,
+    priv late: std.sync.Sink<Activation>,
+}
 
 @derive(Copy, Eq, Show)
 pub struct ShutdownReport { stopped: u64, dead_letters: u64 }
@@ -19,14 +22,20 @@ pub fn System.run<R: ?Discard>(
 ) -> (R, ShutdownReport) needs { std.tasks.Tasks, EventSink } fails { SystemError } {
     if config_fault(config.contexts) is .Some(fault) { fail .InvalidConfig { fault } }
     let inboxes = open_inboxes(total_workers(config.contexts))
-    let sys = System { inboxes: sinks_of(inboxes), pools: pools_of(config.contexts), roster: roster_of(roster), actors: [] }
+    let late = std.sync.Channel.new<Activation>(0)
+    let sys = System {
+        inboxes: sinks_of(inboxes), pools: pools_of(config.contexts),
+        roster: roster_of(roster), actors: [], late: late.sink(),
+    }
     let result = if forks_run_inline() { run_inline(inboxes, mut sys, body) } else { run_workers(0, inboxes, roster, mut sys, body) }
+    deliver_late(late, sys.roster)
     let report = stop(move sys)
+    std.sync.Channel.release(move late)
     Vec.drain_with(move inboxes) { move inbox => std.sync.Channel.release(move inbox) }
     (result, report)
 }
 
-priv fn run_inline<R: ?Discard>(inboxes: Vec<std.sync.Channel<Order>>, mut sys: System, body: (mut System) -> R) -> R {
+priv fn run_inline<R: ?Discard>(inboxes: Vec<std.sync.Channel<Activation>>, mut sys: System, body: (mut System) -> R) -> R {
     let result = body(mut sys)
     run_until_quiet(inboxes, sys.roster)
     close(sys)
@@ -34,7 +43,7 @@ priv fn run_inline<R: ?Discard>(inboxes: Vec<std.sync.Channel<Order>>, mut sys: 
 }
 
 priv fn run_workers<R: ?Discard>(
-    started: u64, inboxes: Vec<std.sync.Channel<Order>>, roster: (mut Roster) -> (), mut sys: System, body: (mut System) -> R,
+    started: u64, inboxes: Vec<std.sync.Channel<Activation>>, roster: (mut Roster) -> (), mut sys: System, body: (mut System) -> R,
 ) -> R needs { std.tasks.Tasks } {
     if started == inboxes.len() {
         let result = body(mut sys)
@@ -54,8 +63,13 @@ priv fn close(sys: System) -> () {
     for order in sys.actors { let _ = activate(sys.roster, order, .Close) }
 }
 
+priv fn deliver_late(late: std.sync.Channel<Activation>, roster: Roster) -> () {
+    while late.try_recv() is .Ok(a) { let _ = dispatch(roster, a) }
+}
+
 priv fn stop(move sys: System) -> ShutdownReport {
-    let System { inboxes, pools, roster, actors } = move sys
+    let System { inboxes, pools, roster, actors, late } = move sys
+    std.sync.Sink.release(move late)
     Vec.drain_with(move inboxes) { move inbox => std.sync.Sink.release(move inbox) }
     actors.fold(ShutdownReport { stopped: 0, dead_letters: 0 }, { report, order =>
         match activate(roster, order, .Drain) {
@@ -72,12 +86,13 @@ priv fn admit<S, M: ?Discard>(mut sys: System, spec: ActorSpec<S, M>) -> (u64, u
     (role, worker)
 }
 
-pub fn System.spawn<S: std.Portable + std.Storable, M: ?Discard + std.Portable>(
+pub fn System.spawn<S: std.Portable + std.Storable, M: ?Discard + std.Portable + std.Storable>(
     mut sys: System, move spec: ActorSpec<S, M>,
 ) -> Ref<M> needs { EventSink } fails { SystemError } {
     let (role, worker) = admit(mut sys, spec)?
     let state = match move (spec.init)() { .Ok(state) => state, .Err(e) => fail .InitFailed { reason: e.reason } }
-    let .Some(order) = seat_actor(move state, spec, role, sys.inboxes[worker].share()) else { fail .TooManyActors }
+    let inbox = sys.inboxes[worker].share()
+    let .Some(order) = seat_actor(move state, spec, role, move inbox, sys.late.share()) else { fail .TooManyActors }
     if activate(sys.roster, order, .Check) == .NoActor {
         let _ = Activation { order, phase: .Drain }.run(spec)
         fail .UnknownActor

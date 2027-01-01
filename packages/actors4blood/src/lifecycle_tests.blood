@@ -1,0 +1,256 @@
+namespace actors4blood
+
+linear enum Cmd {
+    Add { value: u64 }
+    Boom
+    Quit
+    Say { log: std.sync.Sink<u64> }
+    Expect { code: u64 }
+    Gone { notice: StopNotice }
+    Hold { started: std.sync.Sink<bool> }
+}
+
+priv fn code_of(notice: StopNotice) -> u64 {
+    let why = match notice.reason { .Requested => 1, .Directive => 2, .RestartLimit => 3, .InitFailed => 4, .Shutdown => 5 }
+    notice.actor.value * 10 + why
+}
+
+priv fn expecting(actor: u64, reason: StopReason) -> u64 { code_of(StopNotice { actor: ActorId { value: actor }, reason }) }
+
+priv fn on_cmd(move total: u64, move cmd: Cmd) -> Result<Next<u64>, ActorError> {
+    match move cmd {
+        .Add { value } => .Ok(.Continue { state: total + value }),
+        .Boom => .Err(ActorError { reason: "boom" }),
+        .Quit => .Ok(.Stop),
+        .Say { log } => {
+            note(total, move log)
+            .Ok(.Continue { state: total })
+        },
+        .Expect { code } => .Ok(.Continue { state: code }),
+        .Gone { notice } => .Ok(if code_of(notice) == total { .Stop } else { .Continue { state: total } }),
+        .Hold { started } => {
+            let _ = started.send(true)
+            std.sync.Sink.release(move started)
+            let _ = std.sync.Latch.new(1).wait_timeout(std.time.millis(30))
+            .Ok(.Continue { state: total })
+        },
+    }
+}
+
+priv fn bury_cmd(move cmd: Cmd) -> () {
+    match move cmd {
+        .Say { log } => note(DEAD, move log),
+        .Add { value } => { },
+        .Expect { code } => { },
+        .Gone { notice } => { },
+        .Hold { started } => std.sync.Sink.release(move started),
+        .Boom | .Quit => { },
+    }
+}
+
+priv fn cell(move name: str, move supervision: Supervision) -> ActorSpec<u64, Cmd> {
+    ActorSpec {
+        supervision, capacity: 1, on_stopped: { move n => .Some(.Gone { notice: n }) },
+        ..ActorSpec.new(name, from_zero, on_cmd, bury_cmd)
+    }
+}
+
+priv fn limit(max: u64) -> RestartLimit { RestartLimit { max, window_ms: 60000 } }
+
+priv fn plain() -> ActorSpec<u64, Cmd> { ActorSpec { capacity: 256, ..cell("plain", Supervision.stopping()) } }
+
+priv fn retrier() -> ActorSpec<u64, Cmd> { ActorSpec { capacity: 256, ..cell("retrier", Supervision.restarting(limit(3))) } }
+
+priv fn limited() -> ActorSpec<u64, Cmd> { ActorSpec { capacity: 256, ..cell("limited", Supervision.restarting(limit(1))) } }
+
+priv fn escalator() -> ActorSpec<u64, Cmd> { ActorSpec { capacity: 256, ..cell("escalator", Supervision.escalating()) } }
+
+priv fn temporary() -> ActorSpec<u64, Cmd> {
+    ActorSpec { capacity: 256, ..cell("temporary", Supervision.with_child(Supervision.restarting(limit(3)), .Temporary)) }
+}
+
+priv fn permanent() -> ActorSpec<u64, Cmd> {
+    ActorSpec { capacity: 256, ..cell("permanent", Supervision.with_child(Supervision.restarting(limit(1)), .Permanent)) }
+}
+
+priv fn watcher() -> ActorSpec<u64, Cmd> { ActorSpec { capacity: 256, ..cell("watcher", Supervision.stopping()) } }
+
+priv fn counted(move total: u64, move cmd: Cmd) -> Result<Next<u64>, ActorError> {
+    match move cmd {
+        .Gone { notice: _ } => .Ok(if total + 1 == 2 { .Stop } else { .Continue { state: total + 1 } }),
+        .Say { log } => {
+            note(total, move log)
+            .Ok(.Continue { state: total })
+        },
+        .Add { value: _ } | .Boom | .Quit | .Expect { code: _ } => .Ok(.Continue { state: total }),
+        .Hold { started } => {
+            std.sync.Sink.release(move started)
+            .Ok(.Continue { state: total })
+        },
+    }
+}
+
+priv fn counter() -> ActorSpec<u64, Cmd> {
+    ActorSpec {
+        capacity: 256, on_stopped: { move n => .Some(.Gone { notice: n }) },
+        ..ActorSpec.new("counter", from_zero, counted, bury_cmd)
+    }
+}
+
+priv fn tiny() -> ActorSpec<u64, Cmd> { cell("tiny", Supervision.stopping()) }
+
+priv fn cells(mut r: Roster) -> () {
+    r.add("plain", { a => a.run(plain()) })
+    r.add("retrier", { a => a.run(retrier()) })
+    r.add("limited", { a => a.run(limited()) })
+    r.add("escalator", { a => a.run(escalator()) })
+    r.add("temporary", { a => a.run(temporary()) })
+    r.add("permanent", { a => a.run(permanent()) })
+    r.add("watcher", { a => a.run(watcher()) })
+    r.add("tiny", { a => a.run(tiny()) })
+    r.add("counter", { a => a.run(counter()) })
+}
+
+priv fn put(r: Ref<Cmd>, move cmd: Cmd) -> bool {
+    match move Ref.try_tell(r, move cmd) {
+        .Ok(_) => true,
+        .Err(refusal) => {
+            let Rejected { msg, reason: _ } = move refusal
+            bury_cmd(move msg)
+            false
+        },
+    }
+}
+
+priv fn send_all(r: Ref<Cmd>, move cmds: Vec<Cmd>) -> bool {
+    let sent = true
+    Vec.drain_with(move cmds) { move cmd => if !put(r, move cmd) { sent = false } }
+    sent
+}
+
+priv fn say(log: std.sync.Channel<u64>) -> Cmd { Cmd.Say { log: log.sink() } }
+
+priv fn play(make: () -> ActorSpec<u64, Cmd>, script: (Ref<Cmd>, std.sync.Channel<u64>) -> ()) -> (Vec<u64>, ShutdownReport, Option<Ref<Cmd>>)
+    needs { std.tasks.Tasks, EventSink } fails { SystemError } {
+    let log = std.sync.Channel.new<u64>(0)
+    defer std.sync.Channel.release(move log)
+    let keep = log.sink()
+    defer std.sync.Sink.release(move keep)
+    let (target, report) = System.run(SystemConfig.standard(1, 1), cells) { mut sys =>
+        let target = (try System.spawn(mut sys, make())).ok()
+        if target is .Some(r) { script(r, log) }
+        target
+    }?
+    (logged(log), report, target)
+}
+
+priv fn refusal_of(r: Ref<Cmd>) -> Option<RejectReason> {
+    match move Ref.try_tell(r, Cmd.Add { value: 0 }) {
+        .Ok(_) => .None,
+        .Err(refusal) => {
+            let Rejected { msg, reason } = move refusal
+            bury_cmd(move msg)
+            .Some(reason)
+        },
+    }
+}
+
+priv fn watching(make: () -> ActorSpec<u64, Cmd>, code: u64, script: (Ref<Cmd>) -> ()) -> (ShutdownReport, Option<WatchError>)
+    needs { std.tasks.Tasks, EventSink } fails { SystemError } {
+    let (failure, report) = System.run(SystemConfig.standard(1, 1), cells) { mut sys =>
+        match (try System.spawn(mut sys, make()), try System.spawn(mut sys, watcher())) {
+            (.Ok(target), .Ok(guard)) => {
+                let _ = put(guard, Cmd.Expect { code })
+                let failure = Ref.watch(target, guard).err()
+                script(target)
+                failure
+            },
+            _ => Option.Some(WatchError.TargetStopped),
+        }
+    }?
+    (report, failure)
+}
+
+priv fn until_stopped(r: Ref<Cmd>) -> bool {
+    for _ in 0..5000u64 {
+        if refusal_of(r) == .Some(.Stopped) { return true }
+        let _ = std.sync.Latch.new(1).wait_timeout(std.time.millis(1))
+    }
+    false
+}
+
+priv fn retired_pair() -> Option<(Ref<Cmd>, Ref<Cmd>)> needs { std.tasks.Tasks, EventSink } fails { SystemError } {
+    let (pair, _) = System.run(SystemConfig.standard(1, 1), cells) { mut sys =>
+        match (try System.spawn(mut sys, plain()), try System.spawn(mut sys, watcher())) {
+            (.Ok(target), .Ok(guard)) => Option.Some((target, guard)),
+            _ => Option.None,
+        }
+    }?
+    pair
+}
+
+priv fn notice_for(r: Ref<Cmd>) -> Activation {
+    Activation { order: r.order, phase: .Notice { notice: StopNotice { actor: ActorId { value: 9 }, reason: .Directive } } }
+}
+
+priv fn relayed(make: () -> ActorSpec<u64, Cmd>, script: (Ref<Cmd>) -> ()) -> (Option<(Outcome, Outcome)>, Vec<u64>)
+    needs { std.tasks.Tasks, EventSink } fails { SystemError } {
+    let log = std.sync.Channel.new<u64>(0)
+    defer std.sync.Channel.release(move log)
+    let keep = log.sink()
+    defer std.sync.Sink.release(move keep)
+    let (outcomes, _) = System.run(SystemConfig.standard(1, 1), cells) { mut sys =>
+        match (try System.spawn(mut sys, make())).ok() {
+            .Some(r) => {
+                script(r)
+                let first = notice_for(r).run(make())
+                let second = notice_for(r).run(make())
+                let _ = put(r, say(log))
+                Option.Some((first, second))
+            },
+            .None => Option.None,
+        }
+    }?
+    (outcomes, logged(log))
+}
+
+test "a notice reaches a watcher that is busy when the target stops" {
+    provide { std.tasks.PoolTasks, EventSink.Discard } {
+        let started = std.sync.Channel.new<bool>(1)
+        defer std.sync.Channel.release(move started)
+        let (ready, report) = System.run(SystemConfig.standard(2, 1), cells) { mut sys =>
+            match (try System.spawn(mut sys, plain()), try System.spawn(mut sys, watcher())) {
+                (.Ok(target), .Ok(guard)) => {
+                    let _ = put(guard, Cmd.Expect { code: expecting(1, .Requested) })
+                    let held = put(guard, Cmd.Hold { started: started.sink() }) && (try started.recv()) is .Ok(true)
+                    let watched = Ref.watch(target, guard).is_ok()
+                    Ref.stop(target)
+                    held && watched && until_stopped(target)
+                },
+                _ => false,
+            }
+        }?
+        assert ready
+        assert report.dead_letters == 1
+    }
+}
+
+test "a stop that is still queued at shutdown still notifies the watcher" {
+    provide { std.tasks.PoolTasks, EventSink.Discard } {
+        let started = std.sync.Channel.new<bool>(1)
+        defer std.sync.Channel.release(move started)
+        let (ready, report) = System.run(SystemConfig.standard(2, 1), cells) { mut sys =>
+            match (try System.spawn(mut sys, plain()), try System.spawn(mut sys, watcher())) {
+                (.Ok(target), .Ok(guard)) => {
+                    let held = put(target, Cmd.Hold { started: started.sink() }) && (try started.recv()) is .Ok(true)
+                    let watched = Ref.watch(target, guard).is_ok()
+                    Ref.stop(target)
+                    held && watched
+                },
+                _ => false,
+            }
+        }?
+        assert ready
+        assert report.dead_letters == 1
+    }
+}
