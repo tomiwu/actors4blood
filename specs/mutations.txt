@@ -1,0 +1,16 @@
+# Seeded bugs. Format: module :: cfg :: sed -E expression :: regular expression that the TLC output must match.
+# scripts/model.sh copies the spec, applies the expression and runs TLC. TLC must fail with the expected message.
+Mailbox :: Mailbox.cfg :: s/Len\(mailbox\) < Capacity/Len(mailbox) <= Capacity/ :: Invariant BoundedMailbox is violated
+Mailbox :: Mailbox.cfg :: s/~HasSpace \/\\ rejected' = rejected \\cup \{m\} \/\\ UNCHANGED <<mailbox, accepted>>/~HasSpace \/\\ UNCHANGED <<mailbox, accepted, rejected>>/ :: Invariant NoLossNoDuplicate is violated
+Mailbox :: Mailbox.cfg :: s/\/\\ dead' = dead \\o mailbox/\/\\ dead' = dead/ :: Invariant FifoOrder is violated
+Mailbox :: Mailbox.cfg :: s/ \/\\ WF_vars\(Handle\)// :: Temporal propert(y|ies) .*AcceptedIsHandled
+Mailbox :: Mailbox.cfg :: s/ \/\\ \\A m \\in Msgs : SF_vars\(Resume\(m\)\)// :: Temporal propert(y|ies) .*TellEndsWaiting
+Mailbox :: Mailbox.cfg :: s/\\\/ Handle \\\/ Stop \\\/ Done/\\\/ Handle \\\/ Stop/ :: Deadlock reached
+AskReply :: AskReply.cfg :: s/Len\(mailbox\) < Capacity/Len(mailbox) <= Capacity/ :: Invariant BoundedMailbox is violated
+AskReply :: AskReply.cfg :: s/THEN "Cancelled" ELSE rep\[a\]/THEN rep[a] ELSE rep[a]/ :: Invariant ReplyEndsOnce is violated
+AskReply :: AskReply.cfg :: s/mailbox' = Tail\(mailbox\) \/\\ UNCHANGED <<idle, status>>/UNCHANGED <<mailbox, idle, status>>/ :: Invariant (ReplyEndsOnce|TypeOK) is violated
+AskReply :: AskReply.cfg :: s/ \/\\ WF_vars\(Answer \\\/ Cancel\)// :: Temporal propert(y|ies) .*ReplyEnds
+Supervision :: Supervision.restart.cfg :: s/mailbox' = Tail\(mailbox\) \/\\ UNCHANGED status/mailbox' = <<>> \/\\ UNCHANGED status/ :: Invariant ReplyEndsOnce is violated
+Supervision :: Supervision.restart.cfg :: s/restarts < MaxRestarts/restarts <= MaxRestarts/ :: Invariant TypeOK is violated
+Supervision :: Supervision.restart.cfg :: s/WF_vars\(Answer \\\/ Fail\) \/\\ // :: Temporal propert(y|ies) .*ReplyEnds
+Supervision :: Supervision.stop.cfg :: s/End\(Range\(mailbox\), "Cancelled"\)/End({Head(mailbox)}, "Cancelled")/ :: Invariant ReplyEndsOnce is violated

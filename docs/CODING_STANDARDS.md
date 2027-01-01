@@ -47,6 +47,7 @@ Blood has no formatter. Use four spaces for indentation and LF line endings. Kee
 | CRAP | `scripts/crap.sh` (crap4blood, threshold 6) |
 | Benchmarks | `scripts/bench.sh` |
 | Consumers | `scripts/consumers.sh` |
+| Model | `bash scripts/model.sh` (TLC on `specs/*.tla`, and on each seeded bug in `specs/mutations.txt`) |
 | All checks | `bash scripts/precommit.sh` |
 
 ## 5. Errors in the process

@@ -115,3 +115,15 @@ jobs:
         run: bash scripts/require-clang.sh
       - name: Build an external project for each package
         run: scripts/consumers.sh
+
+  model:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Java and the TLA+ tools
+        run: |
+          bash scripts/install-model-tools.sh "$RUNNER_TEMP/model-tools"
+          echo "MODEL_TOOLS=$RUNNER_TEMP/model-tools" >> "$GITHUB_ENV"
+          echo "$RUNNER_TEMP/model-tools/bin" >> "$GITHUB_PATH"
+      - name: Run TLC on every spec and on every seeded bug
+        run: bash scripts/model.sh

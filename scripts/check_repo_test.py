@@ -78,6 +78,12 @@ class WorkflowTest(unittest.TestCase):
         self.assertTrue(c.check_workflow(ci_text() + "      - if: false\n"))
         self.assertTrue(c.check_workflow(ci_text() + "      - run: exit 1 || true\n"))
 
+    def test_the_model_job_needs_no_blood_steps_but_needs_the_model_script(self):
+        model = "  model:\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: actions/checkout@v7\n"
+        ci = ci_text().partition("  model:")[0] + model
+        self.assertEqual(c.check_workflow(ci + "      - run: bash scripts/install-model-tools.sh d\n      - run: bash scripts/model.sh\n"), [])
+        self.assertTrue(c.check_workflow(ci + "      - run: bash scripts/install-model-tools.sh d\n"))
+
     def test_a_missing_command_fails(self):
         self.assertTrue(c.check_workflow(ci_text().replace("scripts/consumers.sh", "true")))
 
@@ -95,6 +101,34 @@ class WorkflowTest(unittest.TestCase):
     def test_a_test_must_run_in_precommit_and_in_ci(self):
         self.assertEqual(c.check_test_wiring({"a_test.py"}, "python3 scripts/a_test.py", "run: python3 scripts/a_test.py"), [])
         self.assertEqual(len(c.check_test_wiring({"a_test.py"}, "", "run: python3 scripts/a_test.py")), 1)
+
+
+class SpecsTest(unittest.TestCase):
+    texts = {"specs/" + f: "" for f in ["Mailbox.tla", "Mailbox.cfg", "AskReply.tla", "AskReply.cfg", "Supervision.tla", "Supervision.a.cfg"]}
+    texts["specs/mutations.txt"] = "# c\n" + "".join(f"{m} :: {m}.cfg :: s/a/b/ :: x\n" for m in ["Mailbox", "AskReply"]) \
+        + "Supervision :: Supervision.a.cfg :: s/a/b/ :: x\n"
+
+    def test_complete_specs_pass(self):
+        self.assertEqual(c.check_specs(self.texts), [])
+
+    def test_a_missing_spec_fails(self):
+        self.assertTrue(c.check_specs({k: v for k, v in self.texts.items() if not k.startswith("specs/Mailbox")}))
+
+    def test_a_spec_without_cfg_fails(self):
+        self.assertTrue(c.check_specs({k: v for k, v in self.texts.items() if k != "specs/AskReply.cfg"}))
+
+    def test_a_cfg_without_spec_fails(self):
+        self.assertTrue(c.check_specs({**self.texts, "specs/Other.cfg": ""}))
+
+    def test_a_spec_without_seeded_bug_fails(self):
+        self.assertTrue(c.check_specs({**self.texts, "specs/mutations.txt": "Mailbox :: Mailbox.cfg :: s/a/b/ :: x\n"}))
+
+    def test_a_bad_seeded_bug_line_fails(self):
+        self.assertTrue(c.check_specs({**self.texts, "specs/mutations.txt": self.texts["specs/mutations.txt"] + "Mailbox :: none.cfg :: s/a/b/ :: x\n"}))
+        self.assertTrue(c.check_specs({**self.texts, "specs/mutations.txt": self.texts["specs/mutations.txt"] + "Mailbox\n"}))
+
+    def test_switching_off_the_deadlock_check_fails(self):
+        self.assertTrue(c.check_specs({**self.texts, "specs/Mailbox.cfg": "CHECK_DEADLOCK FALSE\n"}))
 
 
 class PinsTest(unittest.TestCase):
