@@ -1,0 +1,8 @@
+namespace actors4blood
+
+pub const DEFAULT_MAILBOX_CAPACITY: u64 = 256
+
+@derive(Copy, Eq, Show)
+pub enum RejectReason { Full, Stopped, Gone, NotImplemented }
+
+pub struct Rejected<M> { msg: M, reason: RejectReason }

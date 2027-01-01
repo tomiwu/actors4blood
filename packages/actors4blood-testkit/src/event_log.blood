@@ -1,0 +1,10 @@
+namespace actors4blood_testkit
+
+pub service EventLog {
+    fn take() -> Result<Vec<actors4blood.EventRecord>, TestkitError>;
+}
+
+pub layer EventLog.Memory: actors4blood.EventSink, EventLog {
+    fn record(record: actors4blood.EventRecord) { }
+    fn take() -> Result<Vec<actors4blood.EventRecord>, TestkitError> { .Err(.NotImplemented) }
+}

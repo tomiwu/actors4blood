@@ -16,18 +16,20 @@ git -C "$repo" -c user.name=ci -c user.email=ci@example.invalid commit -q -m "co
 rev="$(git -C "$repo" rev-parse HEAD)"
 
 consume() {
-  local dir="$1" name app
+  local dir="$1" name app grants=""
   name="$(sed -n 's/^ *name: "\([a-z0-9_]*\)".*/\1/p' "$ROOT/$dir/package.blood" | head -1)"
   app="$tmp/consumer-$name"
   mkdir -p "$app/src"
+  [ "$name" = "actors4blood" ] || grants="grants: [Grant { via: [\"$name\", \"actors4blood\"], source: .Git { url: \"file://$repo\", path: \"packages/actors4blood\" }, caps: [.Scheduler] }]"
   cat > "$app/package.blood" <<MANIFEST
 Package {
     name: "consumer"
     src: "src"
     entry: "consumer.main"
     toolchain: "0.0.30"
-    caps: [.Stdio]
-    deps: [Dep { name: "$name", source: .Git { url: "file://$repo", rev: "$rev", path: "$dir" }, caps: [] }]
+    caps: [.Stdio, .Scheduler]
+    deps: [Dep { name: "$name", source: .Git { url: "file://$repo", rev: "$rev", path: "$dir" }, caps: [.Scheduler] }]
+    $grants
 }
 MANIFEST
   cat > "$app/src/main.blood" <<SOURCE

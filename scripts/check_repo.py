@@ -5,6 +5,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import check_contracts
+
 ROOT = Path(__file__).resolve().parent.parent
 SECRET_PATTERNS = [
     re.compile(r"github_pat_[A-Za-z0-9_]{20,}"),
@@ -66,6 +68,7 @@ MAX_COMMENT_LINES = 3
 COMMENT_LIMITS = {}
 REAL_HANDLER = re.compile(r"\bstd\.sys\.(?:Host|SystemFs)\b")
 FOREIGN_CODE = re.compile(r"\bstd\.Unsafe\b|\bextern\b|@export\b|@ptr\b|\ballow_ffi\b")
+TRAPPING_CODE = re.compile(r"\bassert\b|\bpanic\b|\btodo\b|\bunimplemented\b|\bunreachable\b|\babort\b|\.unwrap\(")
 PROVIDE = re.compile(r"\bprovide\b")
 TOP_ITEM = re.compile(r"^[^\s}@].*", re.M)
 MAIN_FN = re.compile(r"(?:pub\s+)?fn\s+main\b")
@@ -81,6 +84,8 @@ def check_blood(path, text, package):
                    if is_test or not (path.endswith("/main.blood") and MAIN_FN.match((TOP_ITEM.findall(code, 0, m.start()) or [""])[-1]))]
     rules = [
         (FOREIGN_CODE.search(code), "unsafe code and FFI are not allowed"),
+        (not is_test and path.startswith("packages/") and TRAPPING_CODE.search(code),
+         "library code must not panic or trap (assert, panic, todo, unimplemented, unreachable, abort, unwrap)"),
         (is_test and REAL_HANDLER.search(code), "a test must not provide a real host handler (std.sys.Host, std.sys.SystemFs)"),
         (not is_test and bad_provide, "only main in main.blood may provide handlers"),
         (len(comment_lines) > COMMENT_LIMITS.get(path, MAX_COMMENT_LINES),
@@ -240,6 +245,7 @@ def main():
         errors += check_members(texts["workspace.blood"], {d.rstrip("/") + "/package.blood": t for d, t in manifests.items()})
     errors += [f"{f}: is missing" for f in REQUIRED_DOCS if not texts.get(f, "").strip()]
     errors += check_version_pins(texts)
+    errors += check_contracts.check(texts)
     needed = [CI_PATH, "scripts/protect-main.sh", ".sandcastle/main.mts", "scripts/precommit.sh"]
     errors += [f"{f}: is missing" for f in needed if f not in texts]
     if all(f in texts for f in needed):

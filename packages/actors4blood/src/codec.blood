@@ -1,0 +1,17 @@
+namespace actors4blood
+
+@derive(Copy, Eq, Show)
+pub enum CodecError { Malformed { at: u64 }, NotImplemented }
+
+pub trait Codec<M> {
+    fn encode(c: Self, msg: M) -> Result<std.bytes.Bytes, CodecError>
+    fn decode(c: Self, bytes: [u8]) -> Result<M, CodecError>
+}
+
+@derive(Copy, Eq, Show)
+pub struct JsonCodec { pretty: bool }
+
+impl<M: std.Json> Codec<M> for JsonCodec {
+    fn encode(c: JsonCodec, msg: M) -> Result<std.bytes.Bytes, CodecError> { .Err(.NotImplemented) }
+    fn decode(c: JsonCodec, bytes: [u8]) -> Result<M, CodecError> { .Err(.NotImplemented) }
+}

@@ -1,0 +1,28 @@
+namespace actors4blood
+
+@derive(Copy, Eq, Show)
+pub struct ActorId { value: u64 }
+
+pub enum Next<S> { Continue { state: S }, Stop }
+
+pub struct ActorSpec<S, M> {
+    name: str
+    context: str
+    capacity: u64
+    supervision: Supervision
+    init: fn() -> Result<S, ActorError>
+    handle: fn(move S, move M) -> Result<Next<S>, ActorError>
+    dead_letter: fn(move M) -> ()
+}
+
+pub fn ActorSpec.new<S, M>(
+    move name: str,
+    init: fn() -> Result<S, ActorError>,
+    handle: fn(move S, move M) -> Result<Next<S>, ActorError>,
+    dead_letter: fn(move M) -> (),
+) -> ActorSpec<S, M> {
+    ActorSpec {
+        name, context: DEFAULT_CONTEXT.clone(), capacity: DEFAULT_MAILBOX_CAPACITY,
+        supervision: Supervision.stopping(), init, handle, dead_letter,
+    }
+}

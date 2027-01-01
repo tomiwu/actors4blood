@@ -1,0 +1,201 @@
+#!/usr/bin/env python3
+"""Contract checks: docs/contracts.md must list every public signature, and a signature change needs a new ADR."""
+import hashlib
+import re
+
+PACKAGES = ["packages/actors4blood", "packages/actors4blood-testkit", "bench"]
+SIGNATURE_LOCK = re.compile(r"^Signature set: ([0-9a-f]{64})$", re.M)
+ADR = re.compile(r"docs/adr/(\d{4})-[\w-]+\.md")
+CONTRACT_ID = re.compile(r"\*\*([A-Z]{3}-\d+)\*\*")
+TEST_ID = re.compile(r'^test "contract ([A-Z]{3}-\d+): ', re.M)
+TEST_NAME = re.compile(r'^test "([^"]*)"', re.M)
+TESTKIT_PENDING_CALLS = [
+    "Probe.spawn", "Probe.expect", "Probe.close", "run_until_idle(", "EventLog.take(",
+]
+PUB_ITEM = re.compile(r"^(?:pub (?:linear |shareable |extern )*(?:fn|struct|enum|trait|service|layer|const|type)\b|impl\b)")
+BODY_ITEM = re.compile(r"^(?:pub (?:shareable )?(?:trait|service)\b)")
+FENCE = re.compile(r"^```(\w*)\s*$")
+SECTION = re.compile(r"^#{2,3} .*`([\w/-]+)`")
+
+
+def cut_body(text):
+    """Cut a header at the body brace. A brace that follows `needs` or `fails` belongs to the header."""
+    depth = 0
+    for i, c in enumerate(text):
+        if c == "{" and not depth and not re.search(r"\b(?:needs|fails)\s*$", text[:i]):
+            return text[:i]
+        depth += (c == "{") - (c == "}")
+    return text
+
+
+def normalize(text):
+    return re.sub(r"\s+", " ", re.sub(r"\(\s+", "(", re.sub(r",\s*\)", ")", text))).strip().removesuffix(";").strip()
+
+
+def strip_priv_fields(text):
+    """Remove each `priv` field and its type. Nested commas in the type stay inside the field."""
+    out, i = [], 0
+    while True:
+        m = re.search(r"\bpriv\s+\w+\s*:", text[i:])
+        if not m:
+            return "".join(out) + text[i:]
+        out.append(text[i:i + m.start()])
+        j, depth = i + m.end(), 0
+        while j < len(text):
+            if text.startswith("->", j):
+                j += 2
+                continue
+            c = text[j]
+            if c in "<({[":
+                depth += 1
+            elif c == "}" and depth == 0:
+                break
+            elif c in ">)}]" and depth:
+                depth -= 1
+            elif c == "," and depth == 0:
+                break
+            j += 1
+        i = j
+
+
+def type_definition(text):
+    """A struct or enum with its public fields or variants. The stub marker NotImplemented and priv fields are not part of the contract."""
+    return normalize(re.sub(r"\bNotImplemented\b", " ", strip_priv_fields(text).replace(",", " ")))
+
+
+def span_at(lines, start, opener, closer):
+    """The text from a line until the brackets of one kind balance."""
+    text, end = lines[start], start
+    while text.count(opener) > text.count(closer) and end + 1 < len(lines):
+        end += 1
+        text += "\n" + lines[end]
+    return text, end
+
+
+def signatures(text):
+    """The public signatures of one source text: pub items, impl headers and the operations of traits and services."""
+    lines, found, i, owner = text.splitlines(), [], 0, None
+    while i < len(lines):
+        line = lines[i]
+        if PUB_ITEM.match(line):
+            if re.match(r"pub (?:linear )?(?:struct|enum)\b", line):
+                definition, i = span_at(lines, i, "{", "}")
+                found.append(type_definition(definition))
+            else:
+                header, i = span_at(lines, i, "(", ")")
+                found.append(normalize(cut_body(header)))
+            owner = found[-1] if BODY_ITEM.match(line) and "}" not in line else None
+        elif owner and re.match(r"^\s+fn\s", line):
+            found.append(owner + " :: " + normalize(cut_body(span_at(lines, i, "(", ")")[0])))
+        elif line.startswith("}"):
+            owner = None
+        i += 1
+    return found
+
+
+def doc_signatures(doc):
+    """The signatures of each package section of contracts.md, from the fenced `blood` blocks."""
+    result, package, fence_kind, block = {p: [] for p in PACKAGES}, None, None, []
+    for line in doc.splitlines():
+        fence = FENCE.match(line)
+        if fence and fence_kind is None:
+            fence_kind, block = fence.group(1) or "text", []
+        elif fence:
+            result.setdefault(package, []).extend(signatures("\n".join(block)) if fence_kind == "blood" else [])
+            fence_kind = None
+        elif fence_kind is not None:
+            block.append(line)
+        elif (m := SECTION.match(line)) and m.group(1) in PACKAGES:
+            package = m.group(1)
+    return result
+
+
+def doc_ids(doc):
+    result, package = {p: set() for p in PACKAGES}, None
+    for line in doc.splitlines():
+        if (m := SECTION.match(line)) and m.group(1) in PACKAGES:
+            package = m.group(1)
+        if package:
+            result[package] |= set(CONTRACT_ID.findall(line))
+    return result
+
+
+def source_files(texts, package):
+    return {p: t for p, t in texts.items() if p.startswith(package + "/src/") and p.endswith(".blood")}
+
+
+def source_signatures(texts, package):
+    return [s for p, t in source_files(texts, package).items() if not p.endswith("_tests.blood") for s in signatures(t)]
+
+
+def signature_set_hash(texts):
+    lines = sorted(f"{p}: {s}" for p in PACKAGES for s in source_signatures(texts, p))
+    return hashlib.sha256("\n".join(lines).encode()).hexdigest()
+
+
+def latest_lock(texts):
+    """The signature-set hash in the newest ADR that has one, and the ADR path."""
+    adrs = sorted((p for p in texts if ADR.fullmatch(p) and SIGNATURE_LOCK.search(texts[p])), key=lambda p: ADR.fullmatch(p).group(1))
+    return (SIGNATURE_LOCK.search(texts[adrs[-1]]).group(1), adrs[-1]) if adrs else (None, None)
+
+
+def check_signatures(texts):
+    doc = doc_signatures(texts.get("docs/contracts.md", ""))
+    errors = []
+    for package in PACKAGES:
+        have, want = set(source_signatures(texts, package)), set(doc[package])
+        errors += [f"docs/contracts.md: {package}: the public item is not documented: {s}" for s in sorted(have - want)]
+        errors += [f"docs/contracts.md: {package}: the documented item is not in the source: {s}" for s in sorted(want - have)]
+    return errors
+
+
+def check_adr(texts):
+    """A public signature change needs a new ADR that records the new signature-set hash."""
+    current, (locked, path) = signature_set_hash(texts), latest_lock(texts)
+    if locked is None:
+        return ["docs/adr: no ADR records a 'Signature set: <sha256>' line"]
+    return [] if locked == current else [
+        f"{path}: signature set {locked} is not the current set {current}. "
+        "A public signature changed. Write a new ADR in docs/adr/ with the line 'Signature set: " + current + "'"]
+
+
+def check_tests(texts):
+    errors = []
+    for package, ids in doc_ids(texts.get("docs/contracts.md", "")).items():
+        files = {p: t for p, t in source_files(texts, package).items() if p.endswith("_contract_tests.blood")}
+        named = [i for t in files.values() for i in TEST_ID.findall(t)]
+        errors += [f"{package}: no *_contract_tests.blood file"] if not files else []
+        errors += [f"{package}: contract {i} has no contract test" for i in sorted(ids - set(named))]
+        errors += [f"{package}: contract test {i} names no contract of docs/contracts.md" for i in sorted(set(named) - ids)]
+        errors += [f"{package}: contract test {i} is defined twice" for i in sorted({i for i in named if named.count(i) > 1})]
+        errors += [f"{p}: test name must start with 'contract <ID>: ': {n}" for p, t in files.items()
+                   for n in TEST_NAME.findall(t) if not re.match(r"contract [A-Z]{3}-\d+: ", n)]
+        errors += pending_api_errors(package, files)
+    return errors
+
+
+def pending_api_errors(package, files):
+    """Testkit contract tests must call the testkit API. A check of System.start is not a test of the testkit stub."""
+    if package != "packages/actors4blood-testkit":
+        return []
+    text = "\n".join(files.values())
+    return [f"{package}: contract tests must call {name.rstrip('(')}" for name in TESTKIT_PENDING_CALLS if name not in text]
+
+
+def check(texts):
+    if "docs/contracts.md" not in texts:
+        return ["docs/contracts.md: is missing"]
+    return check_signatures(texts) + check_adr(texts) + check_tests(texts)
+
+
+if __name__ == "__main__":
+    import sys
+    from check_repo import ROOT, read, tracked_files
+    found = read(tracked_files())
+    if "--print" in sys.argv:
+        print("\n".join(f"{p}: {s}" for p in PACKAGES for s in source_signatures(found, p)))
+        print("Signature set:", signature_set_hash(found))
+    else:
+        problems = check(found)
+        print("\n".join(problems), file=sys.stderr)
+        sys.exit(1 if problems else 0)

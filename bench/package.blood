@@ -2,6 +2,6 @@ Package {
     name: "bench"
     version: "0.1.0"
     src: "src"
-    caps: []
-    deps: [Dep { name: "actors4blood", caps: [] }]
+    caps: [.Scheduler]
+    deps: [Dep { name: "actors4blood", caps: [.Scheduler] }]
 }

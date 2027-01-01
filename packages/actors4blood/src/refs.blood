@@ -1,0 +1,27 @@
+namespace actors4blood
+
+@derive(Copy)
+pub struct Ref<M> { priv id: ActorId }
+
+pub linear struct Reply<R> { priv id: u64 }
+
+pub enum AskFailure<M> { NotSent { msg: M, reason: RejectReason }, Unanswered { error: AskError } }
+
+pub fn Ref.id<M>(r: Ref<M>) -> ActorId { r.id }
+
+pub fn Ref.tell<M>(r: Ref<M>, move msg: M) -> Result<(), Rejected<M>> { .Err(Rejected { msg, reason: .NotImplemented }) }
+
+pub fn Ref.try_tell<M>(r: Ref<M>, move msg: M) -> Result<(), Rejected<M>> { .Err(Rejected { msg, reason: .NotImplemented }) }
+
+pub fn Ref.ask<M, R>(r: Ref<M>, make: (move Reply<R>) -> M, timeout_ms: u64) -> Result<R, AskFailure<M>> needs { std.tasks.Tasks } {
+    .Err(.Unanswered { error: .NotImplemented })
+}
+
+pub fn Reply.send<R>(move r: Reply<R>, move value: R) -> Result<(), Rejected<R>> {
+    let Reply { id } = move r
+    .Err(Rejected { msg: value, reason: .NotImplemented })
+}
+
+pub fn Reply.cancel<R>(move r: Reply<R>) -> () {
+    let Reply { id } = move r
+}

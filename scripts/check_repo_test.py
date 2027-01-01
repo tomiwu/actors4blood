@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import unittest
 
+import check_contracts as k
 import check_repo as c
 
 
@@ -118,6 +119,85 @@ class MembersTest(unittest.TestCase):
         self.assertEqual(c.check_members(ws, {"a/package.blood": "caps: []", "b/package.blood": "caps: [.Stdio]"}), [])
         self.assertEqual(len(c.check_members(ws, {"a/package.blood": "caps: []"})), 1)
         self.assertEqual(len(c.check_members(ws, {"a/package.blood": "caps: []", "b/package.blood": "name"})), 1)
+
+
+SRC = ("namespace a\n\npub enum E { A, NotImplemented }\n\npub struct S<T> { priv id: u64, n: u64 }\n\n"
+       "pub fn S.f<T>(\n    move x: T,\n    n: u64,\n) -> u64 needs { X } fails { E } {\n    1\n}\n\n"
+       "priv fn hidden() -> u64 { 1 }\n\npub trait C<M> {\n    fn g(c: Self) -> u64\n}\n")
+DOC_BLOCK = ("```blood\npub enum E { A }\npub struct S<T> { n: u64 }\npub fn S.f<T>(move x: T, n: u64) -> u64 needs { X } fails { E }\n"
+             "pub trait C<M> {\n    fn g(c: Self) -> u64\n}\n```\n")
+
+
+def contract_texts(doc_block=DOC_BLOCK, doc_ids="- **AAA-1** rule\n", tests='test "contract AAA-1: rule" { }\n'):
+    doc = f"## 3. Package `packages/p`\n\n{doc_block}\n{doc_ids}"
+    return {"docs/contracts.md": doc, "packages/p/src/a.blood": SRC, "packages/p/src/p_contract_tests.blood": tests}
+
+
+class ContractsTest(unittest.TestCase):
+    def setUp(self):
+        self.packages, k.PACKAGES = k.PACKAGES, ["packages/p"]
+
+    def tearDown(self):
+        k.PACKAGES = self.packages
+
+    def test_signatures_cut_the_body_and_skip_private_items_fields_and_the_marker(self):
+        self.assertEqual(k.signatures(SRC), [
+            "pub enum E { A }", "pub struct S<T> { n: u64 }",
+            "pub fn S.f<T>(move x: T, n: u64) -> u64 needs { X } fails { E }", "pub trait C<M>", "pub trait C<M> :: fn g(c: Self) -> u64"])
+
+    def test_a_priv_field_with_a_function_type_is_not_part_of_the_signature(self):
+        src = "pub struct S { priv handle: fn(move u64, move u64) -> u64, n: u64 }\n"
+        self.assertEqual(k.signatures(src), ["pub struct S { n: u64 }"])
+
+    def test_a_documented_source_passes(self):
+        self.assertEqual(k.check_signatures(contract_texts()), [])
+
+    def test_an_undocumented_public_item_fails(self):
+        self.assertTrue(k.check_signatures(contract_texts(DOC_BLOCK.replace("pub fn S.f<T>(move x: T, n: u64)", "pub fn S.f<T>(x: T, n: u64)"))))
+
+    def test_a_changed_public_field_fails(self):
+        self.assertTrue(k.check_signatures(contract_texts(DOC_BLOCK.replace("n: u64 }", "n: u32 }"))))
+
+    def test_a_signature_change_needs_a_new_adr(self):
+        texts = contract_texts()
+        locked = {**texts, "docs/adr/0003-a.md": f"Signature set: {k.signature_set_hash(texts)}\n"}
+        self.assertEqual(k.check_adr(locked), [])
+        changed = {**locked, "packages/p/src/a.blood": SRC.replace("n: u64,\n)", "n: u32,\n)")}
+        self.assertTrue(k.check_adr(changed))
+        renewed = {**changed, "docs/adr/0004-b.md": f"Signature set: {k.signature_set_hash(changed)}\n"}
+        self.assertEqual(k.check_adr(renewed), [])
+        self.assertTrue(k.check_adr(texts))
+
+    def test_every_rule_needs_a_contract_test_and_every_test_a_rule(self):
+        self.assertEqual(k.check_tests(contract_texts()), [])
+        self.assertTrue(k.check_tests(contract_texts(tests="")))
+        self.assertTrue(k.check_tests(contract_texts(tests='test "contract AAA-1: a" { }\ntest "contract AAA-2: b" { }\n')))
+        self.assertTrue(k.check_tests(contract_texts(tests='test "contract AAA-1: a" { }\ntest "other" { }\n')))
+        self.assertTrue(k.check_tests(contract_texts(tests='test "contract AAA-1: a" { }\ntest "contract AAA-1: b" { }\n')))
+
+    def test_testkit_contract_tests_must_call_the_testkit_api(self):
+        k.PACKAGES = ["packages/actors4blood-testkit"]
+        texts = {
+            "docs/contracts.md": "## 4. Package `packages/actors4blood-testkit`\n\n- **TKT-1** rule\n",
+            "packages/actors4blood-testkit/src/testkit_contract_tests.blood":
+                'test "contract TKT-1: rule [pending]" { assert true }\n',
+        }
+        self.assertTrue(k.check_tests(texts))
+        texts["packages/actors4blood-testkit/src/testkit_contract_tests.blood"] = (
+            'test "contract TKT-1: rule [pending]" {\n'
+            "    Probe.spawn(mut sys)\n    Probe.expect(mut p, 1)\n    Probe.close(move p)\n"
+            "    run_until_idle(mut sys)\n    EventLog.take()\n}\n")
+        self.assertEqual(k.check_tests(texts), [])
+
+
+class StubRulesTest(unittest.TestCase):
+    def test_library_code_must_not_panic_or_trap(self):
+        for body in ["assert x", "panic(1)", "todo()", "x.unwrap()", "unreachable()"]:
+            self.assertTrue(c.check_blood("packages/x/src/a.blood", f"namespace x\nfn f() {{ {body} }}\n", "x"), body)
+
+    def test_a_test_and_a_word_in_a_string_may_assert(self):
+        self.assertEqual(c.check_blood("packages/x/src/a_tests.blood", 'namespace x\ntest "t" { assert 1 == 1 }\n', "x"), [])
+        self.assertEqual(c.check_blood("packages/x/src/a.blood", 'namespace x\nfn f() -> str { "assert" }\n', "x"), [])
 
 
 if __name__ == "__main__":

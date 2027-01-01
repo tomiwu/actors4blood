@@ -1,0 +1,6 @@
+namespace bench
+
+test "contract BCH-1: a public benchmark takes a Bencher and returns a u64 that the optimizer keeps" {
+    let b = std.perf.Bencher.new("contract")
+    assert bench_harness_smoke(mut b) > 0u64
+}
