@@ -179,9 +179,17 @@ def check_specs(texts):
     rules += [f"specs/{m}.tla: has no cfg" for m in sorted(specs - set(cfgs.values()))]
     rules += [f"{f}: has no spec" for f, m in cfgs.items() if m not in specs]
     rules += [f"{f}: deadlock checking must stay on" for f in cfgs if re.search(r"CHECK_DEADLOCK\s+FALSE", texts[f])]
-    rules += [f"specs/mutations.txt: bad line {line!r}" for line, bug in zip(lines, bugs) if len(bug) != 4 or bug[1] not in {Path(f).name for f in cfgs}]
-    rules += [f"specs/{m}.tla: has no seeded bug in specs/mutations.txt" for m in sorted(specs) if m not in {bug[0] for bug in bugs}]
+    cfg_names = {Path(f).name for f in cfgs}
+    rules += [f"specs/mutations.txt: bad line {line!r}" for line, bug in zip(lines, bugs)
+              if len(bug) != 4 or bug[1] not in cfg_names]
+    rules += [f"specs/{m}.tla: has no seeded bug in specs/mutations.txt"
+              for m in sorted(specs) if m not in {bug[0] for bug in bugs}]
     return rules
+
+
+def check_readme(text):
+    """README must name every CI job, so a new job is not left out of the public check list."""
+    return [f"README.md: missing job `{job}`" for job in JOBS if f"`{job}`" not in text]
 
 
 PROTECT_CONTEXTS = re.compile(r'"contexts":\s*\[(.*?)\]', re.S)
@@ -266,6 +274,7 @@ def main():
     if "workspace.blood" in texts:
         errors += check_members(texts["workspace.blood"], {d.rstrip("/") + "/package.blood": t for d, t in manifests.items()})
     errors += [f"{f}: is missing" for f in REQUIRED_DOCS if not texts.get(f, "").strip()]
+    errors += check_readme(texts.get("README.md", ""))
     errors += check_version_pins(texts)
     errors += check_contracts.check(texts)
     errors += check_specs(texts)

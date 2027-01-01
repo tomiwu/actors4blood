@@ -131,6 +131,13 @@ class SpecsTest(unittest.TestCase):
         self.assertTrue(c.check_specs({**self.texts, "specs/Mailbox.cfg": "CHECK_DEADLOCK FALSE\n"}))
 
 
+class ReadmeTest(unittest.TestCase):
+    def test_readme_must_name_every_job(self):
+        named = " ".join(f"`{job}`" for job in c.JOBS)
+        self.assertEqual(c.check_readme(named), [])
+        self.assertTrue(c.check_readme(named.replace("`model`", "`consumers`")))
+
+
 class PinsTest(unittest.TestCase):
     texts = {
         "workspace.blood": 'toolchain: "0.0.30"', "scripts/consumers.sh": 'toolchain: "0.0.30"',
