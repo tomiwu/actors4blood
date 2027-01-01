@@ -799,7 +799,6 @@ async function waitCi(url: string): Promise<boolean> {
 //   still blocks dependents.
 // - AUTO_MERGE=0 restores the old rule (wait for the owner).
 // - Events go to LOOP_WEBHOOK_URL with Authorization: Bearer <LOOP_WEBHOOK_KEY>
-//   ("t=<unix seconds>,v1=<hex HMAC-SHA256 of t.body>").
 //   A failed POST never stops the loop.
 // - When no issue is ready, the loop posts loop_idle one time and polls again.
 //   When no open Sandcastle issue is left, it posts done and stops.
