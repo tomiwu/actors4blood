@@ -28,7 +28,8 @@ priv fn copied(mut b: std.perf.Bencher, bytes: u64) -> u64 {
 priv fn moved(mut b: std.perf.Bencher, bytes: u64) -> u64 {
     let (buf, mailbox, acc) = (words(bytes), std.sync.Channel.new<Vec<u64>>(1), 0u64)
     while b.step() {
-        buf = pass(mailbox, move buf) ?? []
+        let .Some(got) = pass(mailbox, move buf) else { break }
+        buf = got
         acc = acc.wrapping_add(last(buf))
     }
     std.sync.Channel.release(move mailbox)

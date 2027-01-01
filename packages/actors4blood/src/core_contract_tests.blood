@@ -427,7 +427,10 @@ test "contract SHR-3: release consumes a handle" {
 
 test "contract CHK-1: split makes disjoint parts that cover the buffer" {
     let .Ok(c) = Chunked.split(numbers(1, 5), 3) else { assert false; return }
-    assert [(part.index, part.offset, part.items.clone()) for part in takes(mut c, 3)] == [(0, 0, [1, 2]), (1, 2, [3, 4]), (2, 4, [5])]
+    let parts = takes(mut c, 3)
+    assert parts[0].index == 0 && parts[0].offset == 0 && parts[0].items == [1, 2]
+    assert parts[1].index == 1 && parts[1].offset == 2 && parts[1].items == [3, 4]
+    assert parts[2].index == 2 && parts[2].offset == 4 && parts[2].items == [5]
     Chunked.release(move c)
 }
 
