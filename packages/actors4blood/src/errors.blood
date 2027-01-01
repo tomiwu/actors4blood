@@ -16,4 +16,4 @@ pub enum SystemError {
 pub struct ActorError { reason: str }
 
 @derive(Copy, Eq, Show)
-pub enum AskError { Timeout, Abandoned, NotImplemented }
+pub enum AskError { Timeout, Abandoned }

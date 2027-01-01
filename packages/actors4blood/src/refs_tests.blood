@@ -1,0 +1,136 @@
+namespace actors4blood
+
+linear enum Query {
+    Note { value: u64, log: std.sync.Sink<u64> }
+    Total { reply: Reply<u64>, late: std.sync.Sink<u64> }
+    Refuse { reply: Reply<u64> }
+    Pause { started: std.sync.Sink<bool> }
+    Halt
+}
+
+priv const DEAD: u64 = 1000
+
+priv fn answer(total: u64, move reply: Reply<u64>, move late: std.sync.Sink<u64>) -> () {
+    if Reply.send(move reply, total) is .Err(r) && r.reason == RejectReason.Gone { let _ = late.send(r.msg) }
+    std.sync.Sink.release(move late)
+}
+
+priv fn pause(move started: std.sync.Sink<bool>) -> () {
+    let _ = started.send(true)
+    std.sync.Sink.release(move started)
+    let _ = std.sync.Latch.new(1).wait_timeout(std.time.millis(20))
+}
+
+priv fn on_query(move total: u64, move q: Query) -> Result<Next<u64>, ActorError> {
+    match move q {
+        .Note { value, log } => {
+            note(value, move log)
+            return .Ok(.Continue { state: total + value })
+        },
+        .Total { reply, late } => answer(total, move reply, move late),
+        .Refuse { reply } => Reply.cancel(move reply),
+        .Pause { started } => pause(move started),
+        .Halt => { return .Ok(.Stop) },
+    }
+    .Ok(.Continue { state: total })
+}
+
+priv fn bury_query(move q: Query) -> () {
+    match move q {
+        .Note { value, log } => note(value + DEAD, move log),
+        .Total { reply, late } => {
+            Reply.cancel(move reply)
+            std.sync.Sink.release(move late)
+        },
+        .Refuse { reply } => Reply.cancel(move reply),
+        .Pause { started } => std.sync.Sink.release(move started),
+        .Halt => { },
+    }
+}
+
+priv fn desk() -> ActorSpec<u64, Query> { ActorSpec { capacity: 2, ..ActorSpec.new("desk", on_init, on_query, bury_query) } }
+
+priv fn run_desk(a: Activation) -> Outcome { a.run(desk()) }
+
+priv fn desks(mut r: Roster) -> () { r.add("desk", run_desk) }
+
+priv fn on_desk<R>(visit_desk: Ref<Query> -> R) -> (Option<R>, ShutdownReport)
+    needs { std.tasks.Tasks, EventSink } fails { SystemError } {
+    System.run(SystemConfig.standard(1, 1), desks) { mut sys =>
+        match try System.spawn(mut sys, desk()) { .Ok(r) => Option.Some(visit_desk(r)), .Err(_) => Option.None }
+    }?
+}
+
+priv fn refused(move sent: Result<(), Rejected<Query>>) -> Option<RejectReason> {
+    match move sent {
+        .Ok(_) => .None,
+        .Err(r) => {
+            let Rejected { msg, reason } = move r
+            bury_query(move msg)
+            .Some(reason)
+        },
+    }
+}
+
+priv fn try_note(r: Ref<Query>, value: u64, log: std.sync.Channel<u64>) -> Option<RejectReason> {
+    refused(Ref.try_tell(r, Query.Note { value, log: log.sink() }))
+}
+
+priv fn note_waiting(r: Ref<Query>, value: u64, log: std.sync.Channel<u64>) -> Option<RejectReason> {
+    refused(Ref.tell(r, Query.Note { value, log: log.sink() }))
+}
+
+priv fn note_until_refused(r: Ref<Query>, log: std.sync.Channel<u64>) -> Option<RejectReason> {
+    let reason: Option<RejectReason> = .None
+    while reason is .None { reason = note_waiting(r, 2, log) }
+    reason
+}
+
+priv fn pause_and_note(r: Ref<Query>, log: std.sync.Channel<u64>) -> bool {
+    let started = std.sync.Channel.new<bool>(1)
+    defer std.sync.Channel.release(move started)
+    refused(Ref.try_tell(r, Query.Pause { started: started.sink() })) is .None && (try started.recv()) is .Ok(true)
+        && try_note(r, 1, log) is .None
+}
+
+@derive(Copy, Eq, Show)
+enum Asked { Value { value: u64 }, NotSent { reason: RejectReason }, Unanswered { error: AskError } }
+
+priv fn asked(move result: Result<u64, AskFailure<Query>>) -> Asked {
+    match move result {
+        .Ok(value) => .Value { value },
+        .Err(.Unanswered { error }) => .Unanswered { error },
+        .Err(.NotSent { msg, reason }) => {
+            bury_query(move msg)
+            .NotSent { reason }
+        },
+    }
+}
+
+priv fn ask_total(r: Ref<Query>, late: std.sync.Channel<u64>, timeout_ms: u64) -> Asked needs { std.tasks.Tasks } {
+    asked(Ref.ask<Query, u64>(r, { move reply => Query.Total { reply, late: late.sink() } }, timeout_ms))
+}
+
+priv fn total_after_all(r: Ref<Query>, log: std.sync.Channel<u64>) -> Asked needs { std.tasks.Tasks } {
+    while true {
+        let result = ask_total(r, log, 5000)
+        if result != (.NotSent { reason: .Full }) { return result }
+    }
+    .NotSent { reason: .Full }
+}
+
+priv fn ask_refused(r: Ref<Query>) -> Asked needs { std.tasks.Tasks } {
+    asked(Ref.ask<Query, u64>(r, { move reply => Query.Refuse { reply } }, 5000))
+}
+
+test "an answer that arrives between the timeout and the close still reaches the asker" {
+    assert settle(.Err(.Timeout), [7u64].to_vec()) == .Ok(7)
+    assert settle<u64>(.Err(.Timeout), []) == .Err(.Timeout)
+    assert settle<u64>(.Err(.Closed), []) == .Err(.Abandoned)
+    assert settle(.Ok(3u64), []) == .Ok(3)
+}
+
+test "a very long timeout does not overflow" {
+    assert timeout_ns(2) == 2000000
+    assert timeout_ns(std.u64.MAX) == std.u64.MAX
+}

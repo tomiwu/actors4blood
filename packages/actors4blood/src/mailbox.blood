@@ -3,7 +3,7 @@ namespace actors4blood
 pub const DEFAULT_MAILBOX_CAPACITY: u64 = 256
 
 @derive(Copy, Eq, Show)
-pub enum RejectReason { Full, Stopped, Gone, NotImplemented }
+pub enum RejectReason { Full, Stopped, Gone }
 
 pub struct Rejected<M> { msg: M, reason: RejectReason }
 
@@ -13,11 +13,15 @@ priv fn lease_mail<M: ?Discard + std.Portable>(mail: u64) -> std.hot.BoxClaim<(s
     std.hot.try_box_lease<Mail<M>>(mail, std.hot.box_key<Mail<M>>())
 }
 
-priv fn release_mail<M: ?Discard + std.Portable>(move m: Mail<M>) -> () {
+priv fn drop_mail<M: ?Discard + std.Portable>(move m: Mail<M>) -> () {
     let Mail { mailbox, inbox } = move m
-    std.sync.Sink.close(mailbox)
     std.sync.Sink.release(move mailbox)
     std.sync.Sink.release(move inbox)
+}
+
+priv fn release_mail<M: ?Discard + std.Portable>(move m: Mail<M>) -> () {
+    std.sync.Sink.close(m.mailbox)
+    drop_mail(move m)
 }
 
 priv fn open_mail<M: ?Discard + std.Portable>(move m: Mail<M>) -> Option<u64> {
@@ -51,28 +55,30 @@ priv fn rejected<M: ?Discard + std.Portable>(move e: std.sync.SendError<M>) -> R
     }
 }
 
-priv fn deliver<M: ?Discard + std.Portable>(m: Mail<M>, order: Order, move msg: M) -> Result<(), Rejected<M>> {
-    match move m.mailbox.try_send(move msg) {
-        .Ok(_) => {
-            let _ = m.inbox.try_send(order)
-            .Ok(())
-        },
-        .Err(e) => .Err(rejected(move e)),
-    }
-}
-
-priv fn post<M: ?Discard + std.Portable>(r: Ref<M>, move msg: M) -> Result<(), Rejected<M>> {
+priv fn share_mail<M: ?Discard + std.Portable>(mail: u64) -> Option<Mail<M>> {
     while true {
-        match move lease_mail<M>(r.order.mail) {
+        match move lease_mail<M>(mail) {
             .Claimed(held) => {
                 let (lease, open) = move held
-                let sent = deliver(open, r.order, move msg)
+                let copy = Mail { mailbox: open.mailbox.share(), inbox: open.inbox.share() }
                 std.hot.box_restore(move lease, move open)
-                return sent
+                return .Some(copy)
             },
             .Busy => { },
             .Invalid => { break },
         }
     }
-    .Err(Rejected { msg, reason: .Stopped })
+    .None
+}
+
+priv fn notify<M: ?Discard + std.Portable>(m: Mail<M>, order: Order) -> Result<(), Rejected<M>> {
+    let _ = m.inbox.try_send(order)
+    .Ok(())
+}
+
+priv fn deliver<M: ?Discard + std.Portable>(m: Mail<M>, order: Order, move msg: M) -> Result<(), Rejected<M>> {
+    match move m.mailbox.try_send(move msg) {
+        .Ok(_) => notify(m, order),
+        .Err(e) => .Err(rejected(move e)),
+    }
 }

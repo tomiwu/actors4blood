@@ -46,9 +46,25 @@ SOURCE
   echo "consumer ok: $dir"
 }
 
+# RPL-1: a program that can lose a Reply must not compile.
+refuse_lost_reply() {
+  local app="$tmp/consumer-actors4blood"
+  cat > "$app/src/lost.blood" <<'SOURCE'
+namespace consumer
+
+pub fn answer(move r: actors4blood.Reply<u64>, ready: bool) -> () {
+    if ready { let _ = actors4blood.Reply.send(move r, 1u64) }
+}
+SOURCE
+  if (cd "$app" && blood check) > "$tmp/lost" 2>&1; then echo "a lost Reply compiles" >&2; exit 1; fi
+  grep -q linear_not_consumed "$tmp/lost" || { cat "$tmp/lost" >&2; exit 1; }
+  echo "consumer ok: a lost Reply does not compile"
+}
+
 count=0
 for pkg in "$ROOT"/packages/*/package.blood; do
   consume "packages/$(basename "$(dirname "$pkg")")"
   count=$((count + 1))
 done
 [ "$count" -gt 0 ] || { echo "no package found" >&2; exit 1; }
+refuse_lost_reply

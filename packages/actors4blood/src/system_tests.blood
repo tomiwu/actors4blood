@@ -24,7 +24,7 @@ priv fn meet(move latch: std.sync.Shared<std.sync.Latch>, move met: std.sync.Sin
 
 priv fn fill(me: Ref<Job>, move full: std.sync.Sink<bool>) -> () {
     while true {
-        let reason = refusal(post(me, Job.Spare))
+        let reason = refusal(Ref.try_tell(me, Job.Spare))
         if reason == .Some(.Full) { let _ = full.try_send(true) }
         if reason == .Some(.Stopped) { break }
     }
@@ -95,7 +95,7 @@ priv fn logged(log: std.sync.Channel<u64>) -> Vec<u64> {
     values
 }
 
-priv fn send(r: Ref<Job>, move job: Job) -> Option<RejectReason> { refusal(post(r, move job)) }
+priv fn send(r: Ref<Job>, move job: Job) -> Option<RejectReason> { refusal(Ref.try_tell(r, move job)) }
 
 priv fn no_answers() -> Vec<Option<RejectReason>> { [] }
 

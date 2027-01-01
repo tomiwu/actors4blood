@@ -36,23 +36,40 @@ priv fn target() -> Ref<u64> { Ref { id: ActorId { value: 1 }, order: Order { ro
 
 priv fn record(seq: u64) -> EventRecord { EventRecord { seq, event: .Handled { actor: ActorId { value: 1 } } } }
 
-priv fn try_tell_is_pending() -> bool {
-    match Ref.try_tell(target(), 7u64) { .Err(r) => r.reason == RejectReason.NotImplemented && r.msg == 7u64, .Ok(_) => false }
+layer EventSink.Silent: EventSink {
+    fn record(record: EventRecord) { assert false }
 }
 
-priv fn tell_is_pending() -> bool {
-    match Ref.tell(target(), 7u64) { .Err(r) => r.reason == RejectReason.NotImplemented && r.msg == 7u64, .Ok(_) => false }
+priv fn on_fault(move state: u64, move msg: u64) -> Result<Next<u64>, ActorError> { .Err(ActorError { reason: "fault" }) }
+
+priv fn faulty(name: str, move supervision: Supervision) -> ActorSpec<u64, u64> {
+    ActorSpec { name: name.clone(), handle: on_fault, supervision, ..spec() }
 }
 
-priv fn ask_is_pending() -> bool needs { std.tasks.Tasks } {
-    match Ref.ask<u64, u64>(target(), { move r => { Reply.cancel(move r); 1u64 } }, 10) {
-        .Err(.Unanswered { error }) => error == AskError.NotImplemented,
-        _ => false,
-    }
+priv fn restarting() -> ActorSpec<u64, u64> { faulty("restarting", Supervision.restarting(RestartLimit { max: 3, window_ms: 1000 })) }
+
+priv fn limited() -> ActorSpec<u64, u64> { faulty("limited", Supervision.restarting(RestartLimit { max: 0, window_ms: 1000 })) }
+
+priv fn escalating() -> ActorSpec<u64, u64> { faulty("escalating", Supervision.escalating()) }
+
+priv fn faulty_cast(mut r: Roster) -> () {
+    r.add("restarting", { a => a.run(restarting()) })
+    r.add("limited", { a => a.run(limited()) })
+    r.add("escalating", { a => a.run(escalating()) })
 }
 
-priv fn send_is_pending() -> bool {
-    match Reply.send<u64>(Reply { id: 0 }, 5u64) { .Err(r) => r.msg == 5u64 && r.reason == RejectReason.NotImplemented, .Ok(_) => false }
+priv fn supervision_is_pending(make: () -> ActorSpec<u64, u64>) -> bool needs { std.tasks.Tasks, EventSink } fails { SystemError } {
+    let (sent, report) = System.run(SystemConfig.standard(1, 1), faulty_cast) { mut sys =>
+        (try System.spawn(mut sys, make())) is .Ok(r) && Ref.try_tell(r, 1u64).is_ok()
+    }?
+    sent && report.stopped == 0
+}
+
+priv fn ended(end: (move Reply<u64>) -> ()) -> Result<u64, std.sync.TryRecvError> {
+    let answers = std.sync.Channel.new<u64>(1)
+    defer std.sync.Channel.release(move answers)
+    end(Reply { sink: answers.sink() })
+    answers.try_recv()
 }
 
 priv fn split_is_pending(move buf: Vec<u64>, parts: u64) -> bool {
@@ -126,8 +143,19 @@ test "contract SYS-3: shutdown stops every actor and reports the dead letters" {
     }
 }
 
-test "contract SYS-4: a ref of a stopped system rejects with Stopped [pending]" {
-    assert try_tell_is_pending()
+test "contract SYS-4: a ref of a stopped system rejects with Stopped" {
+    let log = std.sync.Channel.new<u64>(0)
+    defer std.sync.Channel.release(move log)
+    let keep = log.sink()
+    defer std.sync.Sink.release(move keep)
+    provide { std.tasks.Tasks.Deterministic, EventSink.Discard } {
+        let (kept, _) = on_desk { r => r }?
+        let .Some(r) = kept else { assert false; return }
+        assert try_note(r, 1, log) == .Some(.Stopped)
+        assert note_waiting(r, 2, log) == .Some(.Stopped)
+        assert ask_total(r, log, 5000) == .NotSent { reason: .Stopped }
+    }
+    assert logged(log) == [1 + DEAD, 2 + DEAD]
 }
 
 test "contract ACT-1: a new spec uses the default context, capacity 256 and stopping supervision" {
@@ -137,16 +165,33 @@ test "contract ACT-1: a new spec uses the default context, capacity 256 and stop
     assert (s.supervision.decide)(ActorError { reason: "x" }) == Directive.Stop
 }
 
-test "contract ACT-2: a handler sees the messages of its mailbox one at a time in order [pending]" {
-    assert try_tell_is_pending()
+test "contract ACT-2: a handler sees the messages of its mailbox one at a time in order" {
+    let log = std.sync.Channel.new<u64>(0)
+    defer std.sync.Channel.release(move log)
+    let keep = log.sink()
+    defer std.sync.Sink.release(move keep)
+    provide { std.tasks.PoolTasks, EventSink.Discard } {
+        let (total, _) = on_desk { r =>
+            for value in 1..=20u64 { let _ = note_waiting(r, value, log) }
+            total_after_all(r, log)
+        }?
+        assert total == .Some(.Value { value: 210 })
+    }
+    assert logged(log) == [value for value in 1..=20u64]
 }
 
 test "contract ACT-3: a handler error goes to supervision [pending]" {
-    assert try_tell_is_pending()
+    provide { std.tasks.Tasks.Deterministic, EventSink.Silent } { assert supervision_is_pending(restarting)? }
 }
 
-test "contract ACT-4: Next.Stop stops the actor with reason Requested [pending]" {
-    assert try_tell_is_pending()
+test "contract ACT-4: Next.Stop stops the actor with reason Requested" {
+    let log = std.sync.Channel.new<u64>(0)
+    defer std.sync.Channel.release(move log)
+    provide { std.tasks.Tasks.Deterministic, EventSink.Discard } {
+        let (sent, report) = on_desk { r => refused(Ref.try_tell(r, Query.Halt)) is .None }?
+        assert sent == .Some(true)
+        assert report.stopped == 0
+    }
 }
 
 test "contract REF-1: a ref keeps its actor id when it is copied" {
@@ -177,40 +222,102 @@ test "contract MBX-2: a capacity of zero is refused at spawn" {
     }
 }
 
-test "contract MBX-3: messages of one sender arrive in send order [pending]" {
-    assert try_tell_is_pending()
+test "contract MBX-3: messages of one sender arrive in send order" {
+    let log = std.sync.Channel.new<u64>(0)
+    defer std.sync.Channel.release(move log)
+    let keep = log.sink()
+    defer std.sync.Sink.release(move keep)
+    provide { std.tasks.Tasks.Deterministic, EventSink.Discard } {
+        let (sent, _) = on_desk { r => try_note(r, 1, log) is .None && try_note(r, 2, log) is .None }?
+        assert sent == .Some(true)
+    }
+    assert logged(log) == [1, 2]
 }
 
-test "contract MBX-4: try_tell on a full mailbox returns the message with reason Full [pending]" {
-    assert try_tell_is_pending()
+test "contract MBX-4: try_tell on a full mailbox returns the message with reason Full" {
+    let log = std.sync.Channel.new<u64>(0)
+    defer std.sync.Channel.release(move log)
+    let keep = log.sink()
+    defer std.sync.Sink.release(move keep)
+    provide { std.tasks.Tasks.Deterministic, EventSink.Discard } {
+        let (answers, _) = on_desk { r => [try_note(r, value, log) for value in 1..=3u64] }?
+        assert answers == .Some([.None, .None, .Some(.Full)])
+    }
+    assert logged(log) == [3 + DEAD, 1, 2]
 }
 
-test "contract MBX-5: tell on a full mailbox waits for space and returns the message when the actor stops [pending]" {
-    assert tell_is_pending()
+test "contract MBX-5: tell on a full mailbox waits for space and returns the message when the actor stops" {
+    let log = std.sync.Channel.new<u64>(0)
+    defer std.sync.Channel.release(move log)
+    let keep = log.sink()
+    defer std.sync.Sink.release(move keep)
+    provide { std.tasks.PoolTasks, EventSink.Discard } {
+        let (waited, _) = on_desk { r =>
+            (pause_and_note(r, log) && try_note(r, 2, log) is .None && note_waiting(r, 3, log) is .None, total_after_all(r, log))
+        }?
+        assert waited == .Some((true, .Value { value: 6 }))
+        assert logged(log) == [1, 2, 3]
+        let (stopped, _) = on_desk { r =>
+            if pause_and_note(r, log) && refused(Ref.try_tell(r, Query.Halt)) is .None { note_until_refused(r, log) } else { Option.None }
+        }?
+        assert stopped == .Some(.Some(.Stopped))
+    }
 }
 
-test "contract MBX-6: an accepted message is handled once or dead-lettered once [pending]" {
-    assert try_tell_is_pending()
+test "contract MBX-6: an accepted message is handled once or dead-lettered once" {
+    let log = std.sync.Channel.new<u64>(0)
+    defer std.sync.Channel.release(move log)
+    let keep = log.sink()
+    defer std.sync.Sink.release(move keep)
+    provide { std.tasks.Tasks.Deterministic, EventSink.Discard } {
+        let (sent, _) = on_desk { r => try_note(r, 1, log) is .None && refused(Ref.try_tell(r, Query.Halt)) is .None }?
+        assert sent == .Some(true)
+        let (late, _) = on_desk { r => refused(Ref.try_tell(r, Query.Halt)) is .None && try_note(r, 2, log) is .None }?
+        assert late == .Some(true)
+    }
+    assert logged(log) == [1, 2 + DEAD]
 }
 
 test "contract RPL-1: a reply ends with send or cancel" {
-    assert Reply.cancel<u64>(Reply { id: 0 }) == ()
+    assert ended { move r => { let _ = Reply.send(move r, 5u64) } } == .Ok(5)
+    assert ended { move r => Reply.cancel(move r) } == .Err(.Closed)
 }
 
-test "contract RPL-2: ask returns the value that the actor sends [pending]" {
-    provide { std.tasks.Tasks.Deterministic } { assert ask_is_pending() }
+test "contract RPL-2: ask returns the value that the actor sends" {
+    let log = std.sync.Channel.new<u64>(0)
+    defer std.sync.Channel.release(move log)
+    provide { std.tasks.PoolTasks, EventSink.Discard } {
+        let (total, _) = on_desk { r => if try_note(r, 41, log) is .None { ask_total(r, log, 5000) } else { ask_refused(r) } }?
+        assert total == .Some(.Value { value: 41 })
+    }
 }
 
-test "contract RPL-3: ask fails with Timeout and a late reply returns its value [pending]" {
-    provide { std.tasks.Tasks.Deterministic } { assert ask_is_pending() && send_is_pending() }
+test "contract RPL-3: ask fails with Timeout and a late reply returns its value" {
+    let log = std.sync.Channel.new<u64>(0)
+    defer std.sync.Channel.release(move log)
+    let keep = log.sink()
+    defer std.sync.Sink.release(move keep)
+    provide { std.tasks.Tasks.Deterministic, EventSink.Discard } {
+        let (result, _) = on_desk { r => if try_note(r, 9, log) is .None { ask_total(r, log, 1) } else { ask_refused(r) } }?
+        assert result == .Some(.Unanswered { error: .Timeout })
+    }
+    assert logged(log) == [9, 9]
 }
 
-test "contract RPL-4: cancel makes ask fail with Abandoned [pending]" {
-    provide { std.tasks.Tasks.Deterministic } { assert ask_is_pending() }
+test "contract RPL-4: cancel makes ask fail with Abandoned" {
+    provide { std.tasks.PoolTasks, EventSink.Discard } {
+        let (result, _) = on_desk { r => ask_refused(r) }?
+        assert result == .Some(.Unanswered { error: .Abandoned })
+    }
 }
 
-test "contract RPL-5: ask on a full mailbox returns the message and does not wait [pending]" {
-    provide { std.tasks.Tasks.Deterministic } { assert ask_is_pending() }
+test "contract RPL-5: ask on a full mailbox returns the message and does not wait" {
+    let log = std.sync.Channel.new<u64>(0)
+    defer std.sync.Channel.release(move log)
+    provide { std.tasks.Tasks.Deterministic, EventSink.Discard } {
+        let (result, _) = on_desk { r => if try_note(r, 1, log) is .None && try_note(r, 2, log) is .None { ask_total(r, log, 5000) } else { ask_refused(r) } }?
+        assert result == .Some(.NotSent { reason: .Full })
+    }
 }
 
 test "contract SUP-1: stopping decides Stop for every error" {
@@ -228,19 +335,29 @@ test "contract SUP-3: escalating decides Escalate for every error" {
 }
 
 test "contract SUP-4: a restart runs init again and keeps the mailbox [pending]" {
-    assert try_tell_is_pending()
+    provide { std.tasks.Tasks.Deterministic, EventSink.Silent } { assert supervision_is_pending(restarting)? }
 }
 
 test "contract SUP-5: more restarts than the limit in the window escalate [pending]" {
-    assert try_tell_is_pending()
+    provide { std.tasks.Tasks.Deterministic, EventSink.Silent } { assert supervision_is_pending(limited)? }
 }
 
 test "contract SUP-6: escalate stops the actor and emits Escalated [pending]" {
-    assert try_tell_is_pending()
+    provide { std.tasks.Tasks.Deterministic, EventSink.Silent } { assert supervision_is_pending(escalating)? }
 }
 
-test "contract SUP-7: stop dead-letters each pending message once and cancels its reply [pending]" {
-    assert try_tell_is_pending()
+test "contract SUP-7: stop dead-letters each pending message once and cancels its reply" {
+    let log = std.sync.Channel.new<u64>(0)
+    defer std.sync.Channel.release(move log)
+    provide { std.tasks.Tasks.Deterministic, EventSink.Discard } {
+        let answers = std.sync.Channel.new<u64>(1)
+        defer std.sync.Channel.release(move answers)
+        let (sent, _) = on_desk { r =>
+            refused(Ref.try_tell(r, Query.Halt)) is .None && refused(Ref.try_tell(r, Query.Refuse { reply: Reply { sink: answers.sink() } })) is .None
+        }?
+        assert sent == .Some(true)
+        assert answers.try_recv() == .Err(.Closed)
+    }
 }
 
 test "contract SHR-1: with reads the shared value without a copy" {
@@ -283,11 +400,11 @@ test "contract CHK-5: split refuses zero parts and more parts than elements with
 }
 
 test "contract EVT-1: the sequence number of a record increases by one for each event [pending]" {
-    assert try_tell_is_pending()
+    provide { std.tasks.Tasks.Deterministic, EventSink.Silent } { assert supervision_is_pending(escalating)? }
 }
 
 test "contract EVT-2: the events of one actor start with Spawned and end with Stopped [pending]" {
-    assert try_tell_is_pending()
+    provide { std.tasks.Tasks.Deterministic, EventSink.Silent } { assert supervision_is_pending(escalating)? }
 }
 
 test "contract EVT-3: the default sink discards every record" {

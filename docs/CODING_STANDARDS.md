@@ -42,6 +42,7 @@ Blood has no formatter. Use four spaces for indentation and LF line endings. Kee
 | Types and ownership | `blood check` |
 | Lint | `blood lint` |
 | Tests | `blood test` |
+| Repeated core tests | `scripts/repeat-tests.sh` (finds a test that depends on the timing) |
 | Contracts | `python3 scripts/check_contracts.py` (also run by `scripts/check_repo.py`) |
 | Build | `blood build <example>.main --release` |
 | CRAP | `scripts/crap.sh` (crap4blood, threshold 6) |

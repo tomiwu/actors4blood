@@ -42,7 +42,7 @@ pub enum SystemError {
 
 pub struct ActorError { reason: str }
 
-pub enum AskError { Timeout, Abandoned, NotImplemented }
+pub enum AskError { Timeout, Abandoned }
 ```
 
 | Item | Purpose | Conditions | Ownership |
@@ -118,7 +118,7 @@ pub fn ActorSpec.new<S, M: ?Discard>(
 ```blood
 pub const DEFAULT_MAILBOX_CAPACITY: u64 = 256
 
-pub enum RejectReason { Full, Stopped, Gone, NotImplemented }
+pub enum RejectReason { Full, Stopped, Gone }
 
 pub struct Rejected<M> { msg: M, reason: RejectReason }
 ```
@@ -141,21 +141,23 @@ pub struct Rejected<M> { msg: M, reason: RejectReason }
 ```blood
 pub struct Ref<M> { priv id: ActorId, priv order: Order }
 
-pub linear struct Reply<R> { priv id: u64 }
+pub linear struct Reply<R> { priv sink: std.sync.Sink<R> }
 
 pub enum AskFailure<M> { NotSent { msg: M, reason: RejectReason }, Unanswered { error: AskError } }
 
 pub fn Ref.id<M>(r: Ref<M>) -> ActorId
 
-pub fn Ref.tell<M>(r: Ref<M>, move msg: M) -> Result<(), Rejected<M>>
+pub fn Ref.tell<M: ?Discard + std.Portable>(r: Ref<M>, move msg: M) -> Result<(), Rejected<M>>
 
-pub fn Ref.try_tell<M>(r: Ref<M>, move msg: M) -> Result<(), Rejected<M>>
+pub fn Ref.try_tell<M: ?Discard + std.Portable>(r: Ref<M>, move msg: M) -> Result<(), Rejected<M>>
 
-pub fn Ref.ask<M, R>(r: Ref<M>, make: (move Reply<R>) -> M, timeout_ms: u64) -> Result<R, AskFailure<M>> needs { std.tasks.Tasks }
+pub fn Ref.ask<M: ?Discard + std.Portable, R: std.Portable>(
+    r: Ref<M>, make: (move Reply<R>) -> M, timeout_ms: u64,
+) -> Result<R, AskFailure<M>> needs { std.tasks.Tasks }
 
-pub fn Reply.send<R>(move r: Reply<R>, move value: R) -> Result<(), Rejected<R>>
+pub fn Reply.send<R: std.Portable>(move r: Reply<R>, move value: R) -> Result<(), Rejected<R>>
 
-pub fn Reply.cancel<R>(move r: Reply<R>) -> ()
+pub fn Reply.cancel<R: std.Portable>(move r: Reply<R>) -> ()
 ```
 
 | Item | Purpose | Preconditions and postconditions | Ownership |
@@ -164,9 +166,9 @@ pub fn Reply.cancel<R>(move r: Reply<R>) -> ()
 | `Reply<R>` | The one answer of an ask. | Ends with `Reply.send` or `Reply.cancel`, exactly once. | Linear. |
 | `AskFailure<M>` | Why an ask has no value. `NotSent`: the message did not go in. `Unanswered`: it went in and no answer came. | `NotSent` returns the message, with its `Reply` inside. The caller must end that `Reply` with `Reply.cancel`. | Moves the message back. |
 | `Ref.id` | Gives the actor id. | None. | Borrows the ref. |
-| `Ref.tell` | Sends a message and waits for space. | `Ok(())`: the mailbox holds the message. `Err`: the message comes back. | Moves `msg`. |
+| `Ref.tell` | Sends a message and waits for space. | `Ok(())`: the mailbox holds the message. `Err`: the message comes back. With `Tasks.Deterministic`, do not call `tell` on a full mailbox in `body`: no actor makes space. | Moves `msg`. |
 | `Ref.try_tell` | Sends a message and never waits. | As `tell`, with `Full` when there is no space. | Moves `msg`. |
-| `Ref.ask` | Sends a message that holds a `Reply` and waits for the answer. | `make` gets the `Reply` and returns the message. `timeout_ms` is the wait for the answer. The send never waits for space. | Moves the message and the reply. The answer `R` moves to the caller. |
+| `Ref.ask` | Sends a message that holds a `Reply` and waits for the answer. | `make` gets the `Reply` and returns the message. `timeout_ms` is the wait for the answer. The send never waits for space. Do not call `ask` in a handler, because the wait blocks the worker. With `Tasks.Deterministic`, `ask` in `body` ends with `Timeout`, because the messages are handled after `body`. | Moves the message and the reply. The answer `R` moves to the caller. |
 | `Reply.send` | Gives the answer. | `Ok(())`: the asker has the value. `Err`: the asker has stopped waiting, and the value comes back with `Gone`. | Moves the reply and the value. |
 | `Reply.cancel` | Ends the reply without a value. | The asker gets `Abandoned`. | Moves the reply. |
 
@@ -495,7 +497,7 @@ A protobuf codec (`pkg/proto`, `bproto`) is a later `impl Codec<M>` in its own p
 
 - Each package has a file `src/*_contract_tests.blood`: `core_contract_tests.blood`, `testkit_contract_tests.blood` and `bench_contract_tests.blood`. Each test is named `contract <ID>: <rule>`.
 - The tests run now in the CI job `test` with `blood test`, and in `bash scripts/precommit.sh`. No step skips them.
-- A test whose name ends with `[pending]` checks that the stub still returns `NotImplemented`. It passes today, and it fails when the implementation replaces the stub. The implementation issue of the module then replaces the body with the real check of the rule and removes `[pending]` from the name.
+- A test whose name ends with `[pending]` checks that the stub still returns `NotImplemented`. When a rule has no stub, the test checks that the behavior is still missing. It passes today, and it fails when the implementation is there. The implementation issue of the module then replaces the body with the real check of the rule and removes `[pending]` from the name.
 - A pending test of the testkit calls the testkit API of its rule. The test makes the call in the `body` of `System.run`.
 - A test without `[pending]` checks the real behavior now.
 - `scripts/check_contracts.py` runs in the CI job `lint` (through `scripts/check_repo.py`). It fails when a rule of this document has no test, when a test names no rule, when a `pub` item and this document differ, or when the public signatures changed without a new ADR.
@@ -504,7 +506,7 @@ A protobuf codec (`pkg/proto`, `bproto`) is a later `impl Codec<M>` in its own p
 |---|---|
 | `context`, `system` | #3 |
 | `refs`, `actor` (Reply, ask) | #4 |
-| `mailbox` | #5 |
+| `mailbox` | #4 (MBX-3 to MBX-6, with `tell` and `try_tell`), #5 |
 | `supervision` | #6 |
 | `sharing` | #7 |
 | `events` | #8 |
