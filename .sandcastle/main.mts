@@ -48,7 +48,6 @@
 import * as sandcastle from "@ai-hero/sandcastle";
 import { podman } from "@ai-hero/sandcastle/sandboxes/podman";
 import { execFileSync, spawnSync } from "node:child_process";
-import { createHmac } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -799,7 +798,7 @@ async function waitCi(url: string): Promise<boolean> {
 //   "needs-validation" and the loop posts ci_failed. The issue stays open and
 //   still blocks dependents.
 // - AUTO_MERGE=0 restores the old rule (wait for the owner).
-// - Events go to LOOP_WEBHOOK_URL, signed with LOOP_WEBHOOK_KEY in X-Loop-Signature
+// - Events go to LOOP_WEBHOOK_URL with Authorization: Bearer <LOOP_WEBHOOK_KEY>
 //   ("t=<unix seconds>,v1=<hex HMAC-SHA256 of t.body>").
 //   A failed POST never stops the loop.
 // - When no issue is ready, the loop posts loop_idle one time and polls again.
@@ -826,13 +825,11 @@ async function postEvent(
       ...extra,
       at: new Date().toISOString(),
     });
-    const t = Math.floor(Date.now() / 1000);
-    const sig = createHmac("sha256", WEBHOOK_KEY).update(`${t}.${body}`).digest("hex");
     const res = await fetch(WEBHOOK_URL, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        "X-Loop-Signature": `t=${t},v1=${sig}`,
+        Authorization: "Bearer " + WEBHOOK_KEY,
       },
       body,
       signal: AbortSignal.timeout(20_000),
