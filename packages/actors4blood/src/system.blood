@@ -29,7 +29,11 @@ pub fn System.run<R: ?Discard>(
         inboxes: sinks_of(inboxes), pools: pools_of(config.contexts),
         roster: roster_of(roster), actors: [], late: late.sink(), events: events.sink(),
     }
-    let result = if forks_run_inline() { run_inline(inboxes, events, seq, mut sys, body) } else { run_workers(0, inboxes, events, seq, roster, mut sys, body) }
+    let result = if forks_run_inline() {
+        run_inline(inboxes, events, seq, mut sys, body)
+    } else {
+        run_workers(0, inboxes, events, seq, roster, mut sys, body)
+    }
     deliver_late(late, sys.roster)
     let report = stop(move sys)
     flush(events, seq)
@@ -41,7 +45,8 @@ pub fn System.run<R: ?Discard>(
 }
 
 priv fn run_inline<R: ?Discard>(
-    inboxes: Vec<std.sync.Channel<Activation>>, events: std.sync.Channel<Event>, seq: std.sync.Shared<std.sync.Mutex<u64>>, mut sys: System, body: (mut System) -> R,
+    inboxes: Vec<std.sync.Channel<Activation>>, events: std.sync.Channel<Event>,
+    seq: std.sync.Shared<std.sync.Mutex<u64>>, mut sys: System, body: (mut System) -> R,
 ) -> R needs { EventSink } {
     let result = body(mut sys)
     run_until_quiet(inboxes, events, seq, sys.roster)

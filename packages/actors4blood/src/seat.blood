@@ -87,13 +87,15 @@ priv fn after_handle<S: std.Portable + std.Storable, M: ?Discard + std.Portable>
     order: Order, spec: ActorSpec<S, M>, move result: Result<Next<S>, ActorError>,
 ) -> Outcome {
     match move result {
-        .Ok(.Continue { state }) => {
+        .Ok(next) => {
             emit(mailbox.events, .Handled { actor: order.actor })
-            stay(move lease, move Seat { mailbox, state, history })
-        },
-        .Ok(.Stop) => {
-            emit(mailbox.events, .Handled { actor: order.actor })
-            apply_ruling(move lease, move mailbox, order, spec, on_exit(spec.supervision, move history, std.perf.now_ns()), limit_error())
+            match move next {
+                .Continue { state } => stay(move lease, move Seat { mailbox, state, history }),
+                .Stop => apply_ruling(
+                    move lease, move mailbox, order, spec,
+                    on_exit(spec.supervision, move history, std.perf.now_ns()), limit_error(),
+                ),
+            }
         },
         .Err(e) => {
             let ruling = on_error(spec.supervision, e, move history, std.perf.now_ns())
