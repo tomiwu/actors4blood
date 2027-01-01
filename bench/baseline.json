@@ -1,4 +1,97 @@
 {
-  "max_slowdown_percent": 20,
-  "benchmarks": {}
+  "max_growth_percent": 20,
+  "faster_than": {
+    "bench.bench_move_64k": "bench.bench_copy_64k",
+    "bench.bench_move_1m": "bench.bench_copy_1m",
+    "bench.bench_shared_64k": "bench.bench_copy_64k",
+    "bench.bench_shared_1m": "bench.bench_copy_1m",
+    "bench.bench_chunked_rows": "bench.bench_copy_parts_rows"
+  },
+  "benchmarks": {
+    "bench.bench_chunked_1k": {
+      "median_ns": 608.4,
+      "allocs": 6.0,
+      "heap_bytes": 1200.0
+    },
+    "bench.bench_chunked_1m": {
+      "median_ns": 181868.1,
+      "allocs": 6.0,
+      "heap_bytes": 786864.0
+    },
+    "bench.bench_chunked_64k": {
+      "median_ns": 12819.2,
+      "allocs": 6.0,
+      "heap_bytes": 49584.0
+    },
+    "bench.bench_chunked_rows": {
+      "median_ns": 4454.6,
+      "allocs": 6.0,
+      "heap_bytes": 18864.0
+    },
+    "bench.bench_copy_1k": {
+      "median_ns": 101.9,
+      "allocs": 1.0,
+      "heap_bytes": 1032.0
+    },
+    "bench.bench_copy_1m": {
+      "median_ns": 36161.4,
+      "allocs": 1.0,
+      "heap_bytes": 1048584.0
+    },
+    "bench.bench_copy_64k": {
+      "median_ns": 1660.2,
+      "allocs": 1.0,
+      "heap_bytes": 65544.0
+    },
+    "bench.bench_copy_parts_1k": {
+      "median_ns": 322.9,
+      "allocs": 5.0,
+      "heap_bytes": 2088.0
+    },
+    "bench.bench_copy_parts_1m": {
+      "median_ns": 73613.3,
+      "allocs": 5.0,
+      "heap_bytes": 2097192.0
+    },
+    "bench.bench_copy_parts_64k": {
+      "median_ns": 2211.9,
+      "allocs": 5.0,
+      "heap_bytes": 131112.0
+    },
+    "bench.bench_copy_parts_rows": {
+      "median_ns": 99625.6,
+      "allocs": 1031.0,
+      "heap_bytes": 1142840.0
+    },
+    "bench.bench_move_1k": {
+      "median_ns": 61.8,
+      "allocs": 0.0,
+      "heap_bytes": 0.0
+    },
+    "bench.bench_move_1m": {
+      "median_ns": 63.4,
+      "allocs": 0.0,
+      "heap_bytes": 0.0
+    },
+    "bench.bench_move_64k": {
+      "median_ns": 61.4,
+      "allocs": 0.0,
+      "heap_bytes": 0.0
+    },
+    "bench.bench_shared_1k": {
+      "median_ns": 74.1,
+      "allocs": 0.0,
+      "heap_bytes": 0.0
+    },
+    "bench.bench_shared_1m": {
+      "median_ns": 67.1,
+      "allocs": 0.0,
+      "heap_bytes": 0.0
+    },
+    "bench.bench_shared_64k": {
+      "median_ns": 67.1,
+      "allocs": 0.0,
+      "heap_bytes": 0.0
+    }
+  }
 }

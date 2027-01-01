@@ -46,19 +46,19 @@ SOURCE
   echo "consumer ok: $dir"
 }
 
-# RPL-1: a program that can lose a Reply must not compile.
-refuse_lost_reply() {
-  local app="$tmp/consumer-actors4blood"
-  cat > "$app/src/lost.blood" <<'SOURCE'
+# RPL-1 and SHR-3: a program that can lose a linear handle must not compile.
+refuse_lost() {
+  local type="$1" end="$2" app="$tmp/consumer-actors4blood"
+  cat > "$app/src/lost.blood" <<SOURCE
 namespace consumer
 
-pub fn answer(move r: actors4blood.Reply<u64>, ready: bool) -> () {
-    if ready { let _ = actors4blood.Reply.send(move r, 1u64) }
+pub fn lose(move h: actors4blood.$type<u64>, ready: bool) -> () {
+    if ready { let _ = actors4blood.$type.$end }
 }
 SOURCE
-  if (cd "$app" && blood check) > "$tmp/lost" 2>&1; then echo "a lost Reply compiles" >&2; exit 1; fi
+  if (cd "$app" && blood check) > "$tmp/lost" 2>&1; then echo "a lost $type compiles" >&2; exit 1; fi
   grep -q linear_not_consumed "$tmp/lost" || { cat "$tmp/lost" >&2; exit 1; }
-  echo "consumer ok: a lost Reply does not compile"
+  echo "consumer ok: a lost $type does not compile"
 }
 
 count=0
@@ -67,4 +67,6 @@ for pkg in "$ROOT"/packages/*/package.blood; do
   count=$((count + 1))
 done
 [ "$count" -gt 0 ] || { echo "no package found" >&2; exit 1; }
-refuse_lost_reply
+refuse_lost Reply "send(move h, 1u64)"
+refuse_lost Shared "release(move h)"
+refuse_lost Chunked "release(move h)"

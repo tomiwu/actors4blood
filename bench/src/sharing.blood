@@ -1,0 +1,142 @@
+namespace bench
+
+priv const PARTS: u64 = 4
+
+priv fn words(bytes: u64) -> Vec<u64> { [n for n in 0..bytes / 8] }
+
+priv fn pass<T: ?Discard + std.Portable>(mailbox: std.sync.Channel<T>, move msg: T) -> Option<T> {
+    match move mailbox.try_send(move msg) {
+        .Ok(_) => match move mailbox.try_recv() {
+            .Ok(got) => .Some(got),
+            .Err(_) => .None,
+        },
+        .Err(.Full { item } | .Closed { item }) => .Some(item),
+    }
+}
+
+priv fn last(buf: [u64]) -> u64 { buf[buf.len() - 1].black_box() }
+
+priv fn copied(mut b: std.perf.Bencher, bytes: u64) -> u64 {
+    let (buf, mailbox, acc) = (words(bytes), std.sync.Channel.new<Vec<u64>>(1), 0u64)
+    while b.step() {
+        if pass(mailbox, buf.clone()) is .Some(got) { acc = acc.wrapping_add(last(got)) }
+    }
+    std.sync.Channel.release(move mailbox)
+    acc
+}
+
+priv fn moved(mut b: std.perf.Bencher, bytes: u64) -> u64 {
+    let (buf, mailbox, acc) = (words(bytes), std.sync.Channel.new<Vec<u64>>(1), 0u64)
+    while b.step() {
+        let .Some(got) = pass(mailbox, move buf) else { break }
+        buf = got
+        acc = acc.wrapping_add(last(buf))
+    }
+    std.sync.Channel.release(move mailbox)
+    acc
+}
+
+priv fn read_shared(mailbox: std.sync.Channel<actors4blood.Shared<Vec<u64>>>, data: actors4blood.Shared<Vec<u64>>) -> u64 {
+    let .Ok(handle) = actors4blood.Shared.share(data) else { return 0 }
+    let .Some(got) = pass(mailbox, move handle) else { return 0 }
+    let seen = actors4blood.Shared.with(got, { v => last(v) })
+    actors4blood.Shared.release(move got)
+    seen
+}
+
+priv fn shared(mut b: std.perf.Bencher, bytes: u64) -> u64 {
+    let (data, mailbox, acc) = (actors4blood.Shared.new(words(bytes)), std.sync.Channel.new<actors4blood.Shared<Vec<u64>>>(1), 0u64)
+    while b.step() { acc = acc.wrapping_add(read_shared(mailbox, data)) }
+    std.sync.Channel.close_drain(move mailbox) { move left => actors4blood.Shared.release(move left) }
+    actors4blood.Shared.release(move data)
+    acc
+}
+
+priv fn rejoined<T: std.Portable>(mailbox: std.sync.Channel<actors4blood.Chunk<T>>, move buf: Vec<T>) -> Vec<T> {
+    let .Ok(work) = actors4blood.Chunked.split(move buf, PARTS) else { return [] }
+    while true {
+        let .Ok(part) = actors4blood.Chunked.take(mut work) else { break }
+        if move pass(mailbox, move part) is .Some(back) { let _ = actors4blood.Chunked.join(mut work, move back) }
+    }
+    match move actors4blood.Chunked.finish(move work) {
+        .Ok(whole) => whole,
+        .Err(actors4blood.Refused { value, error: _ }) => {
+            actors4blood.Chunked.release(move value)
+            []
+        },
+    }
+}
+
+priv fn chunked<T: std.Portable>(mut b: std.perf.Bencher, move buf: Vec<T>, read: T -> u64) -> u64 {
+    let (mailbox, acc) = (std.sync.Channel.new<actors4blood.Chunk<T>>(1), 0u64)
+    while b.step() {
+        buf = rejoined(mailbox, move buf)
+        acc = acc.wrapping_add(read(buf[buf.len() - 1]))
+    }
+    std.sync.Channel.release(move mailbox)
+    acc
+}
+
+priv fn table(rows: u64) -> Vec<Vec<u64>> { [words(1024) for _ in 0..rows] }
+
+priv fn copied_rows(mut b: std.perf.Bencher, rows: u64) -> u64 {
+    let (buf, mailbox, acc) = (table(rows), std.sync.Channel.new<Vec<Vec<u64>>>(1), 0u64)
+    let size = rows / PARTS
+    while b.step() {
+        let whole: Vec<Vec<u64>> = Vec.with_capacity(rows)
+        for i in 0..PARTS {
+            if pass(mailbox, buf.slice(i * size, (i + 1) * size)) is .Some(part) { whole.append_move(part) }
+        }
+        acc = acc.wrapping_add(last(whole[rows - 1]))
+    }
+    std.sync.Channel.release(move mailbox)
+    acc
+}
+
+priv fn copied_parts(mut b: std.perf.Bencher, bytes: u64) -> u64 {
+    let (buf, mailbox, acc) = (words(bytes), std.sync.Channel.new<Vec<u64>>(1), 0u64)
+    let size = buf.len() / PARTS
+    while b.step() {
+        let whole: Vec<u64> = Vec.with_capacity(buf.len())
+        for i in 0..PARTS {
+            if pass(mailbox, buf.slice(i * size, (i + 1) * size)) is .Some(part) { whole.append_copy(part) }
+        }
+        acc = acc.wrapping_add(last(whole))
+    }
+    std.sync.Channel.release(move mailbox)
+    acc
+}
+
+pub fn bench_copy_1k(mut b: std.perf.Bencher) -> u64 { copied(mut b, 1024) }
+
+pub fn bench_move_1k(mut b: std.perf.Bencher) -> u64 { moved(mut b, 1024) }
+
+pub fn bench_shared_1k(mut b: std.perf.Bencher) -> u64 { shared(mut b, 1024) }
+
+pub fn bench_chunked_1k(mut b: std.perf.Bencher) -> u64 { chunked(mut b, words(1024), { n => n.black_box() }) }
+
+pub fn bench_copy_parts_1k(mut b: std.perf.Bencher) -> u64 { copied_parts(mut b, 1024) }
+
+pub fn bench_copy_64k(mut b: std.perf.Bencher) -> u64 { copied(mut b, 65536) }
+
+pub fn bench_move_64k(mut b: std.perf.Bencher) -> u64 { moved(mut b, 65536) }
+
+pub fn bench_shared_64k(mut b: std.perf.Bencher) -> u64 { shared(mut b, 65536) }
+
+pub fn bench_chunked_64k(mut b: std.perf.Bencher) -> u64 { chunked(mut b, words(65536), { n => n.black_box() }) }
+
+pub fn bench_copy_parts_64k(mut b: std.perf.Bencher) -> u64 { copied_parts(mut b, 65536) }
+
+pub fn bench_copy_1m(mut b: std.perf.Bencher) -> u64 { copied(mut b, 1048576) }
+
+pub fn bench_move_1m(mut b: std.perf.Bencher) -> u64 { moved(mut b, 1048576) }
+
+pub fn bench_shared_1m(mut b: std.perf.Bencher) -> u64 { shared(mut b, 1048576) }
+
+pub fn bench_chunked_1m(mut b: std.perf.Bencher) -> u64 { chunked(mut b, words(1048576), { n => n.black_box() }) }
+
+pub fn bench_copy_parts_1m(mut b: std.perf.Bencher) -> u64 { copied_parts(mut b, 1048576) }
+
+pub fn bench_chunked_rows(mut b: std.perf.Bencher) -> u64 { chunked(mut b, table(1024), { row => last(row) }) }
+
+pub fn bench_copy_parts_rows(mut b: std.perf.Bencher) -> u64 { copied_rows(mut b, 1024) }

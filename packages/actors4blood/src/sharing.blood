@@ -1,39 +1,97 @@
 namespace actors4blood
 
 @derive(Copy, Eq, Show)
-pub enum SharingError { CountOverflow, NotImplemented }
+pub enum SharingError { CountOverflow }
 
 @derive(Copy, Eq, Show)
-pub enum ChunkError { InvalidParts, AllIssued, ForeignPart, Outstanding, NotImplemented }
+pub enum ChunkError { InvalidParts, AllIssued, ForeignPart, Outstanding }
 
-pub linear struct Shared<T> { priv value: T }
+// std.sync.Shared traps at 2^62 handles. This limit leaves room for shares that run at the same time.
+priv const MAX_HANDLES: u64 = 1u64 << 61
 
-pub linear struct Chunked<T> { priv id: u64 }
+pub linear struct Shared<T> { priv inner: std.sync.Shared<T> }
+
+@derive(Copy, Eq)
+priv struct Place { index: u64, offset: u64, len: u64 }
+
+pub linear struct Chunked<T> {
+    priv id: u64,
+    priv taken_parts: u64,
+    priv taken_items: u64,
+    priv waiting: Vec<Vec<T>>,
+    priv issued: Vec<Place>,
+    priv joined: Vec<Chunk<T>>,
+}
 
 pub struct Chunk<T> { priv owner: u64, index: u64, offset: u64, items: Vec<T> }
 
 pub struct Refused<V> { value: V, error: ChunkError }
 
-pub fn Shared.new<T>(move value: T) -> Shared<T> { Shared { value } }
+pub fn Shared.new<T: std.Portable + std.Shareable>(move value: T) -> Shared<T> { Shared { inner: std.sync.Shared.new(move value) } }
 
-pub fn Shared.share<T>(s: Shared<T>) -> Result<Shared<T>, SharingError> { .Err(.NotImplemented) }
-
-pub fn Shared.with<T, R>(s: Shared<T>, f: T -> R) -> R { f(s.value) }
-
-pub fn Shared.release<T>(move s: Shared<T>) -> () {
-    let Shared { value } = move s
+priv fn share_below<T: std.Portable + std.Shareable>(s: Shared<T>, limit: u64) -> Result<Shared<T>, SharingError> {
+    if std.sync.Shared.strong_count(s.inner) >= limit { .Err(.CountOverflow) } else { .Ok(Shared { inner: s.inner.share() }) }
 }
 
+pub fn Shared.share<T: std.Portable + std.Shareable>(s: Shared<T>) -> Result<Shared<T>, SharingError> { share_below(s, MAX_HANDLES) }
+
+pub fn Shared.with<T: std.Portable + std.Shareable, R>(s: Shared<T>, f: T -> R) -> R { std.sync.Shared.with(s.inner, f) }
+
+pub fn Shared.release<T: std.Portable + std.Shareable>(move s: Shared<T>) -> () {
+    let Shared { inner } = move s
+    std.sync.Shared.release(move inner)
+}
+
+priv fn part_len(len: u64, parts: u64, index: u64) -> u64 { if index < len % parts { len / parts + 1 } else { len / parts } }
+
+priv fn cut_tail<T>(mut buf: Vec<T>, count: u64) -> Vec<T> {
+    let tail: Vec<T> = Vec.with_capacity(count)
+    for _ in 0..count {
+        if move buf.try_pop() is .Some(item) { tail.push(move item) }
+    }
+    tail.reverse()
+    tail
+}
+
+// Part 0 keeps the allocation of the buffer, so `finish` appends the other parts to it without a new allocation.
 pub fn Chunked.split<T>(move buf: Vec<T>, parts: u64) -> Result<Chunked<T>, Refused<Vec<T>>> {
-    .Err(Refused { value: buf, error: .NotImplemented })
+    let len = buf.len()
+    if parts == 0 || parts > len { return .Err(Refused { value: buf, error: .InvalidParts }) }
+    let waiting = [cut_tail(mut buf, part_len(len, parts, parts - back)) for back in 1..parts]
+    waiting.push(move buf)
+    .Ok(Chunked { id: std.sync.next_unique_id(), taken_parts: 0, taken_items: 0, waiting, issued: [], joined: [] })
 }
 
-pub fn Chunked.take<T>(mut c: Chunked<T>) -> Result<Chunk<T>, ChunkError> { .Err(.NotImplemented) }
+pub fn Chunked.take<T>(mut c: Chunked<T>) -> Result<Chunk<T>, ChunkError> {
+    let .Some(items) = c.waiting.try_pop() else { return .Err(.AllIssued) }
+    let (index, offset) = (c.taken_parts, c.taken_items)
+    c.issued.push(Place { index, offset, len: items.len() })
+    c.taken_parts = index + 1
+    c.taken_items = offset + items.len()
+    .Ok(Chunk { owner: c.id, index, offset, items })
+}
+
+priv fn issued_at<T>(c: Chunked<T>, part: Chunk<T>) -> Option<u64> {
+    let place = Place { index: part.index, offset: part.offset, len: part.items.len() }
+    if part.owner == c.id { c.issued.find_index({ p => p == place }) } else { .None }
+}
 
 pub fn Chunked.join<T>(mut c: Chunked<T>, move part: Chunk<T>) -> Result<(), Refused<Chunk<T>>> {
-    .Err(Refused { value: part, error: .NotImplemented })
+    let .Some(at) = issued_at(c, part) else { return .Err(Refused { value: part, error: .ForeignPart }) }
+    let _ = c.issued.try_remove(at)
+    c.joined.push(move part)
+    .Ok(())
 }
 
 pub fn Chunked.finish<T>(move c: Chunked<T>) -> Result<Vec<T>, Refused<Chunked<T>>> {
-    .Err(Refused { value: c, error: .NotImplemented })
+    if !c.issued.is_empty() { return .Err(Refused { value: c, error: .Outstanding }) }
+    let Chunked { joined, waiting, .. } = move c
+    joined.sort_by({ (a: Chunk<T>, b: Chunk<T>) -> std.Ordering => a.index.cmp(b.index) })
+    waiting.reverse()
+    let buf: Vec<T> = []
+    for part in move joined { buf.append_move(part.items) }
+    for items in move waiting { buf.append_move(items) }
+    .Ok(buf)
 }
+
+pub fn Chunked.release<T>(move c: Chunked<T>) -> () { let Chunked { id: _, .. } = move c }
