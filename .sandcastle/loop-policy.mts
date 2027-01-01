@@ -324,15 +324,90 @@ export function cached<T>(load: () => T): () => T {
 
 export async function runReviewModels<T>(
   models: string[],
-  attempt: (model: string) => Promise<{ ok: true; value: T } | { ok: false; failure: string }>,
+  attempt: (model: string) => Promise<{ ok: true; value: T } | { ok: false; failure: string; kind?: RunKind }>,
   onFailure: (model: string, failure: string, next: string | undefined) => void,
-): Promise<{ ok: true; value: T } | { ok: false; failure: string }> {
+): Promise<{ ok: true; value: T } | { ok: false; failure: string; kind?: RunKind }> {
   let failure = "No review model is available.";
+  let kind: RunKind | undefined;
   for (let i = 0; i < models.length; i++) {
     const result = await attempt(models[i]);
     if (result.ok) return result;
     failure = result.failure;
+    kind = result.kind;
     onFailure(models[i], failure, models[i + 1]);
   }
-  return { ok: false, failure };
+  return { ok: false, failure, kind };
+}
+
+// ---------- Classify only real limit and error lines ----------
+export type RunKind = "none" | "error" | "stall" | "claude-limit" | "cursor-limit";
+export interface RunClassification {
+  kind: RunKind;
+  line: string;
+}
+
+const ERROR_PREFIX =
+  /^(?:\(\w+\)\s*|(?:AgentError|ActionRequiredError|Error|API Error(?:\s*\d{3})?|\[?ERROR\]?|RateLimitError|UsageLimitError)(?:\s*:\s*|\s+)|(?:cursor|claude-code) exited with code \d+:?\s*)/i;
+const CURSOR_USAGE =
+  /not included in your (?:weekly )?usage|(?:weekly|daily|monthly) usage (?:limit )?(?:is )?(?:used up|reached|exceeded)|ActionRequiredError\b.*(?:usage|limit|credits)/i;
+const LIMIT_MESSAGE =
+  /^(?:you(?:'|’)ve hit your (?:[\w-]+ )?limit|you have (?:hit|reached) your (?:[\w-]+ )?limit|(?:claude(?: ai)? |cursor )?usage limit\b|(?:rate limit|limit reached|quota exceeded|quota limit)\b|credit balance is too low\b|out of (?:extra )?usage\b|not logged in\b|please run \/login\b|invalid api key\b|authentication required\b|authentication_error\b|overloaded(?:_error)?\b|model not found\b|invalid model\b|unknown model\b)/i;
+const ERROR_DETAILS =
+  /usage limit|rate[ -]?limit|limit reached|hit your (?:[\w-]+ )?limit|quota (?:exceeded|reached|exhausted)|credit balance|overloaded|not logged in|authentication required|invalid api key|model not found|invalid model|unknown model|\b(?:401|429|529)\b/i;
+
+function lineKind(raw: string, agent: string): RunClassification | undefined {
+  let line = raw.trim();
+  if (!line || line.startsWith("at ")) return undefined;
+  let tagged = false;
+  for (;;) {
+    const m = line.match(ERROR_PREFIX);
+    if (!m) break;
+    tagged = true;
+    line = line.slice(m[0].length).trimStart();
+    if (!line) break;
+  }
+  const action = /^(?:\(\w+\)\s*)*ActionRequiredError\b/i.test(raw.trim());
+  if (action && CURSOR_USAGE.test(raw))
+    return { kind: "cursor-limit", line: raw.trim() };
+  if (/^[\w .()-]+ is not included in your (?:weekly )?usage\b/i.test(line))
+    return { kind: "cursor-limit", line: raw.trim() };
+  if (tagged && CURSOR_USAGE.test(raw))
+    return { kind: "cursor-limit", line: raw.trim() };
+  if (LIMIT_MESSAGE.test(line) || action || (tagged && ERROR_DETAILS.test(line))) {
+    const isLimit =
+      CURSOR_USAGE.test(line) ||
+      /limit|quota|credit balance|out of (?:extra )?usage|\b429\b/i.test(line);
+    if (isLimit)
+      return {
+        kind: isClaudeLabel(agent) ? "claude-limit" : "cursor-limit",
+        line: raw.trim(),
+      };
+    return { kind: "stall", line: raw.trim() };
+  }
+  return undefined;
+}
+
+// Use the thrown error or exit text first. From a normal agent log, use only lines that are
+// themselves an error or a limit message. Normal agent prose is never a stall.
+export function classifyAgentRun(
+  agent: string,
+  run: { log?: string; error?: string; commits?: number },
+): RunClassification {
+  const thrown = run.error !== undefined;
+  if (!thrown && run.commits) return { kind: "none", line: "" };
+  const scan = (text: string): RunClassification | undefined => {
+    for (const line of text.split(/\r?\n/)) {
+      if (/^\s+at\s/.test(line)) continue;
+      const found = lineKind(line, agent);
+      if (found) return found;
+    }
+    return undefined;
+  };
+  if (thrown) {
+    const fromError = scan(run.error ?? "");
+    if (fromError) return fromError;
+  }
+  const fromLog = scan(run.log ?? "");
+  if (fromLog) return fromLog;
+  return { kind: thrown ? "error" : "none", line: "" };
 }
