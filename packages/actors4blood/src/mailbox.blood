@@ -6,3 +6,73 @@ pub const DEFAULT_MAILBOX_CAPACITY: u64 = 256
 pub enum RejectReason { Full, Stopped, Gone, NotImplemented }
 
 pub struct Rejected<M> { msg: M, reason: RejectReason }
+
+priv linear struct Mail<M> { mailbox: std.sync.Sink<M>, inbox: std.sync.Sink<Order> }
+
+priv fn lease_mail<M: ?Discard + std.Portable>(mail: u64) -> std.hot.BoxClaim<(std.hot.BoxLease<Mail<M>>, Mail<M>)> {
+    std.hot.try_box_lease<Mail<M>>(mail, std.hot.box_key<Mail<M>>())
+}
+
+priv fn release_mail<M: ?Discard + std.Portable>(move m: Mail<M>) -> () {
+    let Mail { mailbox, inbox } = move m
+    std.sync.Sink.close(mailbox)
+    std.sync.Sink.release(move mailbox)
+    std.sync.Sink.release(move inbox)
+}
+
+priv fn open_mail<M: ?Discard + std.Portable>(move m: Mail<M>) -> Option<u64> {
+    match move std.hot.try_box_new_shared<Mail<M>>(move m) {
+        .Ok(mail) => .Some(mail),
+        .Err(refused) => {
+            release_mail(move refused)
+            .None
+        },
+    }
+}
+
+priv fn close_mail<M: ?Discard + std.Portable>(mail: u64) -> () {
+    while true {
+        match move lease_mail<M>(mail) {
+            .Claimed(held) => {
+                let (lease, open) = move held
+                std.hot.box_retire(move lease)
+                return release_mail(move open)
+            },
+            .Busy => { },
+            .Invalid => { return },
+        }
+    }
+}
+
+priv fn rejected<M: ?Discard + std.Portable>(move e: std.sync.SendError<M>) -> Rejected<M> {
+    match move e {
+        .Full { item } => Rejected { msg: item, reason: .Full },
+        .Closed { item } => Rejected { msg: item, reason: .Stopped },
+    }
+}
+
+priv fn deliver<M: ?Discard + std.Portable>(m: Mail<M>, order: Order, move msg: M) -> Result<(), Rejected<M>> {
+    match move m.mailbox.try_send(move msg) {
+        .Ok(_) => {
+            let _ = m.inbox.try_send(order)
+            .Ok(())
+        },
+        .Err(e) => .Err(rejected(move e)),
+    }
+}
+
+priv fn post<M: ?Discard + std.Portable>(r: Ref<M>, move msg: M) -> Result<(), Rejected<M>> {
+    while true {
+        match move lease_mail<M>(r.order.mail) {
+            .Claimed(held) => {
+                let (lease, open) = move held
+                let sent = deliver(open, r.order, move msg)
+                std.hot.box_restore(move lease, move open)
+                return sent
+            },
+            .Busy => { },
+            .Invalid => { break },
+        }
+    }
+    .Err(Rejected { msg, reason: .Stopped })
+}

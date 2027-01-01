@@ -192,6 +192,12 @@ def check_readme(text):
     return [f"README.md: missing job `{job}`" for job in JOBS if f"`{job}`" not in text]
 
 
+def check_glossary(text):
+    """A term has one row."""
+    terms = re.findall(r"^\| ([^|]+) \|", text, re.M)
+    return [f"GLOSSARY.md: the term {t!r} has more than one row" for t in sorted({t for t in terms if terms.count(t) > 1})]
+
+
 PROTECT_CONTEXTS = re.compile(r'"contexts":\s*\[(.*?)\]', re.S)
 PROTECT_JOBS = re.compile(r"^for job in ([\w -]+); do$", re.M)
 LOOP_JOBS = re.compile(r"^const REQUIRED_CI_JOBS = \[(.*?)\];", re.M | re.S)
@@ -275,6 +281,7 @@ def main():
         errors += check_members(texts["workspace.blood"], {d.rstrip("/") + "/package.blood": t for d, t in manifests.items()})
     errors += [f"{f}: is missing" for f in REQUIRED_DOCS if not texts.get(f, "").strip()]
     errors += check_readme(texts.get("README.md", ""))
+    errors += check_glossary(texts.get("GLOSSARY.md", ""))
     errors += check_version_pins(texts)
     errors += check_contracts.check(texts)
     errors += check_specs(texts)

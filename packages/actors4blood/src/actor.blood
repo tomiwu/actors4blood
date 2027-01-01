@@ -15,7 +15,7 @@ pub struct ActorSpec<S, M> {
     dead_letter: fn(move M) -> ()
 }
 
-pub fn ActorSpec.new<S, M>(
+pub fn ActorSpec.new<S, M: ?Discard>(
     move name: str,
     init: fn() -> Result<S, ActorError>,
     handle: fn(move S, move M) -> Result<Next<S>, ActorError>,

@@ -9,3 +9,39 @@ pub enum ContextKind { Default, Blocking }
 
 @derive(Eq, Show)
 pub struct ContextSpec { name: str, kind: ContextKind, workers: u64 }
+
+@derive(Eq, Show)
+priv struct Pool { name: str, first: u64, workers: u64, spawned: u64 }
+
+priv fn total_workers(contexts: Vec<ContextSpec>) -> u64 {
+    contexts.fold(0u64, { total, c => total + std.num.min(c.workers, MAX_WORKERS + 1) })
+}
+
+priv fn has_duplicate(contexts: Vec<ContextSpec>) -> bool { contexts.any({ c => contexts.count({ other => other.name == c.name }) > 1 }) }
+
+priv fn config_fault(contexts: Vec<ContextSpec>) -> Option<ConfigFault> {
+    if !contexts.any({ c => c.kind == .Default }) { return .Some(.NoDefaultContext) }
+    if has_duplicate(contexts) { return .Some(.DuplicateContext) }
+    if contexts.any({ c => c.workers == 0 }) { return .Some(.ZeroWorkers) }
+    if total_workers(contexts) > MAX_WORKERS { .Some(.TooManyWorkers) } else { .None }
+}
+
+priv fn pools_of(contexts: Vec<ContextSpec>) -> Vec<Pool> {
+    let first: u64 = 0
+    let pools: Vec<Pool> = []
+    for c in contexts {
+        pools.push(Pool { name: c.name.clone(), first, workers: c.workers, spawned: 0 })
+        first = first + c.workers
+    }
+    pools
+}
+
+priv fn pin(mut pools: Vec<Pool>, context: str) -> Option<u64> {
+    for p in mut pools {
+        if p.name == context {
+            p.spawned = p.spawned + 1
+            return .Some(p.first + (p.spawned - 1) % p.workers)
+        }
+    }
+    .None
+}

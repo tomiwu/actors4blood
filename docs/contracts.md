@@ -36,8 +36,8 @@ pub enum SystemError {
     InvalidConfig { fault: ConfigFault }
     UnknownContext
     InitFailed { reason: str }
-    WorkerFailed
-    NotImplemented
+    UnknownActor
+    TooManyActors
 }
 
 pub struct ActorError { reason: str }
@@ -48,7 +48,7 @@ pub enum AskError { Timeout, Abandoned, NotImplemented }
 | Item | Purpose | Conditions | Ownership |
 |---|---|---|---|
 | `ConfigFault` | Names why a configuration or a spec is refused. | `ZeroCapacity` is for a mailbox capacity of 0. | Copy. |
-| `SystemError` | The declared errors of `System`. | `WorkerFailed`: a worker task ended with a declared error during shutdown. | Owns its `str`. |
+| `SystemError` | The declared errors of `System`. | `UnknownActor`: the roster has no role with the name of the spec, or the role has other types. `TooManyActors`: the process has no free mailbox slot (about 32,000 actors). | Owns its `str`. |
 | `ActorError` | The declared error of a handler or an `init`. | `reason` is text for people and events. It holds no message content. | Owns its `str`. |
 | `AskError` | Why an ask that the actor accepted has no answer. | `Timeout`: no reply in time. `Abandoned`: the reply was cancelled. | Copy. |
 
@@ -72,7 +72,7 @@ pub struct ContextSpec { name: str, kind: ContextKind, workers: u64 }
 | `ContextSpec` | One named group of worker tasks. | `workers` is at least 1. The name is unique in a system. | Owns its name. |
 
 - **CTX-1** `SystemConfig.standard(w, b)` returns two contexts: `default` of kind `Default` with `w` workers, and `blocking` of kind `Blocking` with `b` workers, in this order.
-- **CTX-2** `System.start` refuses an invalid configuration with `InvalidConfig { fault }`: no `Default` context (`NoDefaultContext`), two contexts with one name (`DuplicateContext`), a context with 0 workers (`ZeroWorkers`), or more than `MAX_WORKERS` workers in total (`TooManyWorkers`).
+- **CTX-2** `System.run` refuses an invalid configuration with `InvalidConfig { fault }`: no `Default` context (`NoDefaultContext`), two contexts with one name (`DuplicateContext`), a context with 0 workers (`ZeroWorkers`), or more than `MAX_WORKERS` workers in total (`TooManyWorkers`).
 - **CTX-3** `System.spawn` with a context name that the configuration does not have fails with `UnknownContext`.
 
 ### 3.3 Actors (`actor.blood`)
@@ -92,7 +92,7 @@ pub struct ActorSpec<S, M> {
     dead_letter: fn(move M) -> ()
 }
 
-pub fn ActorSpec.new<S, M>(
+pub fn ActorSpec.new<S, M: ?Discard>(
     move name: str,
     init: fn() -> Result<S, ActorError>,
     handle: fn(move S, move M) -> Result<Next<S>, ActorError>,
@@ -104,8 +104,8 @@ pub fn ActorSpec.new<S, M>(
 |---|---|---|---|
 | `ActorId` | The identity of an actor in one system. | Unique in its system. | Copy. |
 | `Next<S>` | The result of a handler call: keep running with the new state, or stop. | `Stop` gives up the state. The handler must consume the state first. | Moves the state. |
-| `ActorSpec<S, M>` | Everything that `System.spawn` needs. | `capacity` is at least 1. `context` names a context of the system. | Owns its fields. `spawn` takes it by move. |
-| `ActorSpec.new` | Builds a spec with the default context, capacity 256 and `Supervision.stopping()`. | None. It cannot fail. | Moves `name`. |
+| `ActorSpec<S, M>` | Everything that `System.spawn` needs. | `name` is the name of a role in the roster. `capacity` is at least 1. `context` names a context of the system. | Owns its fields. `spawn` takes it by move. |
+| `ActorSpec.new` | Builds a spec with the default context, capacity 256 and `Supervision.stopping()`. | `M` can be a linear type. It cannot fail. | Moves `name`. |
 
 - `init` builds the first state and the state after a restart. `handle(state, msg)` takes both by move and returns the next state. `dead_letter(msg)` takes each message that the actor cannot handle. It must end every `Reply` inside the message with `Reply.cancel` (**SUP-7**).
 - **ACT-1** `ActorSpec.new` sets `context` to `default`, `capacity` to 256 and `supervision` to `Supervision.stopping()`.
@@ -139,7 +139,7 @@ pub struct Rejected<M> { msg: M, reason: RejectReason }
 ### 3.5 Refs and replies (`refs.blood`)
 
 ```blood
-pub struct Ref<M> { priv id: ActorId }
+pub struct Ref<M> { priv id: ActorId, priv order: Order }
 
 pub linear struct Reply<R> { priv id: u64 }
 
@@ -172,7 +172,7 @@ pub fn Reply.cancel<R>(move r: Reply<R>) -> ()
 
 - **REF-1** A copy of a `Ref` has the same `ActorId` and the same target.
 - **REF-2** Each spawned actor has its own `ActorId` in its system.
-- **SYS-4** After `System.shutdown`, every `Ref` of that system returns `Stopped`.
+- **SYS-4** After `System.run` returns, every `Ref` of that system returns `Stopped`.
 - **RPL-1** The compiler accepts a `Reply` only when every path ends with `Reply.send` or `Reply.cancel` exactly once, also on an error path.
 - **RPL-2** `ask` returns the value that the actor gives to `Reply.send`.
 - **RPL-3** `ask` fails with `Unanswered { error: Timeout }` after `timeout_ms`. A late `Reply.send` then returns `Err(Rejected { msg: value, reason: Gone })`.
@@ -184,32 +184,66 @@ pub fn Reply.cancel<R>(move r: Reply<R>) -> ()
 ```blood
 pub struct SystemConfig { contexts: Vec<ContextSpec> }
 
-pub linear struct System { priv id: u64 }
+pub linear struct System {
+    priv inboxes: Vec<std.sync.Sink<Order>>
+    priv pools: Vec<Pool>
+    priv roster: Roster
+    priv actors: Vec<Order>
+}
 
 pub struct ShutdownReport { stopped: u64, dead_letters: u64 }
 
 pub fn SystemConfig.standard(workers: u64, blocking_workers: u64) -> SystemConfig
 
-pub fn System.start(move config: SystemConfig) -> System needs { std.tasks.Tasks, EventSink } fails { SystemError }
+pub fn System.run<R: ?Discard>(
+    move config: SystemConfig, roster: (mut Roster) -> (), body: (mut System) -> R,
+) -> (R, ShutdownReport) needs { std.tasks.Tasks, EventSink } fails { SystemError }
 
-pub fn System.spawn<S, M>(mut sys: System, move spec: ActorSpec<S, M>) -> Ref<M> needs { EventSink } fails { SystemError }
+pub fn System.spawn<S: std.Portable + std.Storable, M: ?Discard + std.Portable>(
+    mut sys: System, move spec: ActorSpec<S, M>,
+) -> Ref<M> needs { EventSink } fails { SystemError }
+```
 
-pub fn System.shutdown(move sys: System) -> ShutdownReport needs { std.tasks.Tasks, EventSink } fails { SystemError }
+The roster (`roster.blood`, `seat.blood`) tells each worker which actors it can run:
+
+```blood
+pub struct Roster { priv roles: Vec<Role> }
+
+pub struct Activation { priv order: Order, priv phase: Phase }
+
+pub enum Outcome { Done, Stopped { dead_letters: u64 }, NoActor }
+
+pub fn Roster.add(mut r: Roster, name: str, run: fn(Activation) -> Outcome) -> ()
+
+pub fn Activation.run<S: std.Portable + std.Storable, M: ?Discard + std.Portable>(a: Activation, spec: ActorSpec<S, M>) -> Outcome
+```
+
+A program writes one `run` function for each kind of actor, and one roster function:
+
+```text
+fn counter() -> ActorSpec<u64, u64> { ActorSpec.new("counter", zero, add, drop_it) }
+fn run_counter(a: Activation) -> Outcome { a.run(counter()) }
+fn roster(mut r: Roster) -> () { r.add("counter", run_counter) }
+
+System.run(SystemConfig.standard(4, 2), roster) { mut sys => ... System.spawn(mut sys, counter()) ... }
 ```
 
 | Item | Purpose | Preconditions and postconditions | Ownership |
 |---|---|---|---|
 | `SystemConfig` | The contexts of a system. | See CTX-2. | Owns the contexts. |
-| `System` | A running set of workers and actors. | Ends with `System.shutdown`. | Linear. |
-| `ShutdownReport` | The result of a shutdown. | `stopped`: actors that the shutdown stopped. `dead_letters`: messages that went to a `dead_letter` function. | Copy. |
+| `System` | A running set of workers and actors. | Lives for one `System.run`. | Linear. `System.run` owns it and lends it to `body`. |
+| `ShutdownReport` | The result of a shutdown. | `stopped`: actors that the shutdown stopped. `dead_letters`: messages of these actors that went to a `dead_letter` function. | Copy. |
 | `SystemConfig.standard` | A valid configuration with the contexts `default` and `blocking`. | Pass at least 1 worker for each context. It cannot fail. | Returns a new value. |
-| `System.start` | Starts the workers of all contexts. | Post: the system is running. | Moves the config into the system. |
-| `System.spawn` | Starts an actor. | Pre: `spec.context` exists and `spec.capacity` is at least 1. Post: the actor has state from `init`. The returned `Ref` is valid. | Moves the spec. Borrows the system for the call. |
-| `System.shutdown` | Stops all actors and all workers. | Post: no worker runs. | Consumes the system. |
+| `System.run` | Starts the workers of all contexts, runs `body`, and then stops all actors and all workers. | Each worker calls `roster` once. Post: no worker runs. With `Tasks.Deterministic` the messages are handled after `body` returns. | Consumes the config. Moves the result of `body` to the caller. |
+| `System.spawn` | Starts an actor. | Pre: the roster has a role `spec.name` with the same types, `spec.context` exists and `spec.capacity` is at least 1. Post: the actor has state from `init`. The returned `Ref` is valid. | Moves the spec. Borrows the system for the call. |
+| `Roster`, `Roster.add` | The roles that the workers can run. | A name is used once. The first role with a name wins. | Copies the name. |
+| `Activation` | One step of one actor. Only the library makes it. | Pass it to `Activation.run` in the `run` function of the role. | Borrowed. |
+| `Activation.run` | Does the step with the handler of `spec`. | `spec` has the same `handle` and `dead_letter` as the spec of `System.spawn`. | Borrows the spec. |
+| `Outcome` | The result of a step. `NoActor`: the order names no actor of these types. | Return the value of `Activation.run`. | Copy. |
 
-- **SYS-1** `System.start` returns a running system for a valid configuration.
+- **SYS-1** `System.run` gives `body` a running system for a valid configuration, and returns the result of `body` with the `ShutdownReport`.
 - **SYS-2** `System.spawn` runs `init` once on the caller, before it returns. When `init` returns `Err(e)`, `spawn` fails with `InitFailed { reason }`, creates no actor and emits no event.
-- **SYS-3** `System.shutdown` closes every mailbox, stops every actor with `StopReason.Shutdown`, passes every pending message to its `dead_letter` function, waits for the workers and returns the counts.
+- **SYS-3** When `body` returns, `System.run` closes every mailbox, stops every actor with `StopReason.Shutdown`, passes every pending message to its `dead_letter` function, waits for the workers and returns the counts.
 
 ### 3.7 Supervision (`supervision.blood`)
 
@@ -462,7 +496,7 @@ A protobuf codec (`pkg/proto`, `bproto`) is a later `impl Codec<M>` in its own p
 - Each package has a file `src/*_contract_tests.blood`: `core_contract_tests.blood`, `testkit_contract_tests.blood` and `bench_contract_tests.blood`. Each test is named `contract <ID>: <rule>`.
 - The tests run now in the CI job `test` with `blood test`, and in `bash scripts/precommit.sh`. No step skips them.
 - A test whose name ends with `[pending]` checks that the stub still returns `NotImplemented`. It passes today, and it fails when the implementation replaces the stub. The implementation issue of the module then replaces the body with the real check of the rule and removes `[pending]` from the name.
-- A pending test of the testkit calls the testkit API of its rule. When that call needs a running `System` and `System.start` still returns `NotImplemented`, the test accepts that error.
+- A pending test of the testkit calls the testkit API of its rule. The test makes the call in the `body` of `System.run`.
 - A test without `[pending]` checks the real behavior now.
 - `scripts/check_contracts.py` runs in the CI job `lint` (through `scripts/check_repo.py`). It fails when a rule of this document has no test, when a test names no rule, when a `pub` item and this document differ, or when the public signatures changed without a new ADR.
 
