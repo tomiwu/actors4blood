@@ -10,10 +10,11 @@ priv fn bury<S, M: ?Discard + std.Portable>(move mailbox: Mailbox<M>, spec: Acto
 }
 
 priv fn seat_actor<S: std.Portable + std.Storable, M: ?Discard + std.Portable>(
-    move state: S, spec: ActorSpec<S, M>, role: u64, move inbox: std.sync.Sink<Activation>,
+    move state: S, spec: ActorSpec<S, M>, role: u64,
+    move inbox: std.sync.Sink<Activation>, move late: std.sync.Sink<Activation>,
 ) -> Option<Order> {
     let mailbox = new_mailbox<M>(spec.capacity)
-    let .Some(mail) = open_mail(mail_to(mailbox, move inbox)) else {
+    let .Some(mail) = open_mail(mail_to(mailbox, move inbox, move late)) else {
         let _ = bury(move mailbox, spec)
         return .None
     }
@@ -36,11 +37,14 @@ priv fn stay<S: std.Portable + std.Storable, M: ?Discard + std.Portable>(move le
 priv fn leave<S: std.Portable + std.Storable, M: ?Discard + std.Portable>(
     move lease: std.hot.BoxLease<Seat<S, M>>, move mailbox: Mailbox<M>, mail: u64, spec: ActorSpec<S, M>, reason: StopReason,
 ) -> Outcome {
-    let watchers = retire_mail<M>(mail)
+    let (watchers, missed) = retire_mail<M>(mail)
     std.hot.box_retire(move lease)
     let stopped = bury(move mailbox, spec)
-    announce(move watchers, reason)
-    stopped
+    if reason == .Shutdown { dismiss(move watchers) } else { announce(move watchers, reason) }
+    match stopped {
+        .Stopped { dead_letters } => .Stopped { dead_letters: dead_letters + missed },
+        .Done | .NoActor => stopped,
+    }
 }
 
 priv fn restart<S: std.Portable + std.Storable, M: ?Discard + std.Portable>(
@@ -103,12 +107,6 @@ priv fn claim<S: std.Portable + std.Storable, M: ?Discard + std.Portable>(a: Act
     }
 }
 
-priv fn lose<S: std.Portable + std.Storable, M: ?Discard + std.Portable + std.Storable>(spec: ActorSpec<S, M>, move msg: M) -> () {
-    let lost = Vec.new_linear<M>()
-    lost.push_linear(move msg)
-    Vec.drain_with(move lost) { move m => (spec.dead_letter)(move m) }
-}
-
 priv fn relay<S: std.Portable + std.Storable, M: ?Discard + std.Portable + std.Storable>(
     order: Order, spec: ActorSpec<S, M>, move notice: StopNotice,
 ) -> Outcome {
@@ -116,7 +114,8 @@ priv fn relay<S: std.Portable + std.Storable, M: ?Discard + std.Portable + std.S
         .Some(msg) => match move try_deliver<M>(move order, move msg) {
             .Ok(_) => .Done,
             .Err(Rejected { msg, reason: _ }) => {
-                lose(spec, move msg)
+                (spec.dead_letter)(move msg)
+                note_miss<M>(order.mail)
                 .Stopped { dead_letters: 1 }
             },
         },

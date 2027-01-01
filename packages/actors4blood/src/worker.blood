@@ -24,7 +24,7 @@ priv fn work(inbox: std.sync.Channel<Activation>, roster: Roster) -> () {
     while true {
         let next = try inbox.recv()
         let .Ok(a) = next else { return }
-        if inbox.is_closed() { return }
+        if inbox.is_closed() && a.phase is .Handle { continue }
         let _ = dispatch(roster, a)
     }
 }

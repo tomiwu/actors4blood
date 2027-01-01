@@ -466,6 +466,17 @@ test "contract LIF-2: a watcher gets one notice with the id and the reason when 
         assert quit.stopped == 0
         let (other, _) = watching(plain, expecting(1, .Directive), { r => Ref.stop(r) })?
         assert other.stopped == 1
+        let (_, twice) = System.run(SystemConfig.standard(1, 1), cells) { mut sys =>
+            match (try System.spawn(mut sys, plain()), try System.spawn(mut sys, counter())) {
+                (.Ok(target), .Ok(guard)) => {
+                    let _ = Ref.watch(target, guard)
+                    let _ = Ref.watch(target, guard)
+                    Ref.stop(target)
+                },
+                _ => { },
+            }
+        }?
+        assert twice.stopped == 0
     }
 }
 

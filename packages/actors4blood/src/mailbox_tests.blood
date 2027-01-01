@@ -2,8 +2,10 @@ namespace actors4blood
 
 priv fn mail_for(m: Mailbox<u64>) -> Mail<u64> {
     let inbox = std.sync.Channel.new<Activation>(0)
+    let late = std.sync.Channel.new<Activation>(0)
     defer std.sync.Channel.release(move inbox)
-    mail_to(m, inbox.sink())
+    defer std.sync.Channel.release(move late)
+    mail_to(m, inbox.sink(), late.sink())
 }
 
 priv fn offer(mail: Mail<u64>, msg: u64, timeout_ms: u64) -> Option<RejectReason> {

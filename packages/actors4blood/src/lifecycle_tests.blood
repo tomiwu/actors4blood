@@ -7,6 +7,7 @@ linear enum Cmd {
     Say { log: std.sync.Sink<u64> }
     Expect { code: u64 }
     Gone { notice: StopNotice }
+    Hold { started: std.sync.Sink<bool> }
 }
 
 priv fn code_of(notice: StopNotice) -> u64 {
@@ -27,6 +28,12 @@ priv fn on_cmd(move total: u64, move cmd: Cmd) -> Result<Next<u64>, ActorError> 
         },
         .Expect { code } => .Ok(.Continue { state: code }),
         .Gone { notice } => .Ok(if code_of(notice) == total { .Stop } else { .Continue { state: total } }),
+        .Hold { started } => {
+            let _ = started.send(true)
+            std.sync.Sink.release(move started)
+            let _ = std.sync.Latch.new(1).wait_timeout(std.time.millis(30))
+            .Ok(.Continue { state: total })
+        },
     }
 }
 
@@ -36,6 +43,7 @@ priv fn bury_cmd(move cmd: Cmd) -> () {
         .Add { value } => { },
         .Expect { code } => { },
         .Gone { notice } => { },
+        .Hold { started } => std.sync.Sink.release(move started),
         .Boom | .Quit => { },
     }
 }
@@ -67,6 +75,28 @@ priv fn permanent() -> ActorSpec<u64, Cmd> {
 
 priv fn watcher() -> ActorSpec<u64, Cmd> { ActorSpec { capacity: 256, ..cell("watcher", Supervision.stopping()) } }
 
+priv fn counted(move total: u64, move cmd: Cmd) -> Result<Next<u64>, ActorError> {
+    match move cmd {
+        .Gone { notice: _ } => .Ok(if total + 1 == 2 { .Stop } else { .Continue { state: total + 1 } }),
+        .Say { log } => {
+            note(total, move log)
+            .Ok(.Continue { state: total })
+        },
+        .Add { value: _ } | .Boom | .Quit | .Expect { code: _ } => .Ok(.Continue { state: total }),
+        .Hold { started } => {
+            std.sync.Sink.release(move started)
+            .Ok(.Continue { state: total })
+        },
+    }
+}
+
+priv fn counter() -> ActorSpec<u64, Cmd> {
+    ActorSpec {
+        capacity: 256, on_stopped: { move n => .Some(.Gone { notice: n }) },
+        ..ActorSpec.new("counter", from_zero, counted, bury_cmd)
+    }
+}
+
 priv fn tiny() -> ActorSpec<u64, Cmd> { cell("tiny", Supervision.stopping()) }
 
 priv fn cells(mut r: Roster) -> () {
@@ -78,6 +108,7 @@ priv fn cells(mut r: Roster) -> () {
     r.add("permanent", { a => a.run(permanent()) })
     r.add("watcher", { a => a.run(watcher()) })
     r.add("tiny", { a => a.run(tiny()) })
+    r.add("counter", { a => a.run(counter()) })
 }
 
 priv fn put(r: Ref<Cmd>, move cmd: Cmd) -> bool {
@@ -181,4 +212,45 @@ priv fn relayed(make: () -> ActorSpec<u64, Cmd>, script: (Ref<Cmd>) -> ()) -> (O
         }
     }?
     (outcomes, logged(log))
+}
+
+test "a notice reaches a watcher that is busy when the target stops" {
+    provide { std.tasks.PoolTasks, EventSink.Discard } {
+        let started = std.sync.Channel.new<bool>(1)
+        defer std.sync.Channel.release(move started)
+        let (ready, report) = System.run(SystemConfig.standard(2, 1), cells) { mut sys =>
+            match (try System.spawn(mut sys, plain()), try System.spawn(mut sys, watcher())) {
+                (.Ok(target), .Ok(guard)) => {
+                    let _ = put(guard, Cmd.Expect { code: expecting(1, .Requested) })
+                    let held = put(guard, Cmd.Hold { started: started.sink() }) && (try started.recv()) is .Ok(true)
+                    let watched = Ref.watch(target, guard).is_ok()
+                    Ref.stop(target)
+                    held && watched && until_stopped(target)
+                },
+                _ => false,
+            }
+        }?
+        assert ready
+        assert report.dead_letters == 1
+    }
+}
+
+test "a stop that is still queued at shutdown still notifies the watcher" {
+    provide { std.tasks.PoolTasks, EventSink.Discard } {
+        let started = std.sync.Channel.new<bool>(1)
+        defer std.sync.Channel.release(move started)
+        let (ready, report) = System.run(SystemConfig.standard(2, 1), cells) { mut sys =>
+            match (try System.spawn(mut sys, plain()), try System.spawn(mut sys, watcher())) {
+                (.Ok(target), .Ok(guard)) => {
+                    let held = put(target, Cmd.Hold { started: started.sink() }) && (try started.recv()) is .Ok(true)
+                    let watched = Ref.watch(target, guard).is_ok()
+                    Ref.stop(target)
+                    held && watched
+                },
+                _ => false,
+            }
+        }?
+        assert ready
+        assert report.dead_letters == 1
+    }
 }

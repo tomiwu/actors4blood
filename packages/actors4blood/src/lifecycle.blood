@@ -6,17 +6,28 @@ pub struct StopNotice { actor: ActorId, reason: StopReason }
 @derive(Copy, Eq, Show)
 pub enum WatchError { TargetStopped, WatcherStopped }
 
-priv linear struct Watcher { target: ActorId, order: Order, inbox: std.sync.Sink<Activation> }
+priv linear struct Watcher {
+    target: ActorId, order: Order, inbox: std.sync.Sink<Activation>, late: std.sync.Sink<Activation>,
+}
 
 priv fn release_watcher(move w: Watcher) -> () {
-    let Watcher { target: _, order: _, inbox } = move w
+    let Watcher { target: _, order: _, inbox, late } = move w
     std.sync.Sink.release(move inbox)
+    std.sync.Sink.release(move late)
+}
+
+priv fn dismiss(move watchers: Vec<Watcher>) -> () {
+    Vec.drain_with(move watchers) { move w => release_watcher(move w) }
+}
+
+priv fn tell_watcher(w: Watcher, notice: StopNotice) -> () {
+    let activation = Activation { order: w.order, phase: .Notice { notice } }
+    if w.inbox.try_send(activation) is .Err(_) { let _ = w.late.try_send(activation) }
 }
 
 priv fn announce(move watchers: Vec<Watcher>, reason: StopReason) -> () {
     Vec.drain_with(move watchers) { move w =>
-        let notice = StopNotice { actor: w.target, reason }
-        let _ = w.inbox.try_send(Activation { order: w.order, phase: .Notice { notice } })
+        tell_watcher(w, StopNotice { actor: w.target, reason })
         release_watcher(move w)
     }
 }
@@ -31,12 +42,14 @@ pub fn Ref.stop<M: ?Discard + std.Portable>(r: Ref<M>) -> () {
     }
 }
 
-priv fn enlist<N: ?Discard + std.Portable>(mail: u64, move entry: Watcher) -> Result<(), WatchError> {
+priv fn enlist<N: ?Discard + std.Portable>(
+    mail: u64, target: ActorId, order: Order, move inbox: std.sync.Sink<Activation>,
+) -> Result<(), WatchError> {
     while true {
         match move lease_mail<N>(mail) {
             .Claimed(held) => {
                 let (lease, open) = move held
-                open.watchers.push_linear(move entry)
+                open.watchers.push_linear(Watcher { target, order, inbox, late: open.late.share() })
                 std.hot.box_restore(move lease, move open)
                 return .Ok(())
             },
@@ -44,13 +57,15 @@ priv fn enlist<N: ?Discard + std.Portable>(mail: u64, move entry: Watcher) -> Re
             .Invalid => { break },
         }
     }
-    release_watcher(move entry)
+    std.sync.Sink.release(move inbox)
     .Err(.TargetStopped)
 }
 
-pub fn Ref.watch<N: ?Discard + std.Portable, M: ?Discard + std.Portable>(target: Ref<N>, watcher: Ref<M>) -> Result<(), WatchError> {
+pub fn Ref.watch<N: ?Discard + std.Portable, M: ?Discard + std.Portable>(
+    target: Ref<N>, watcher: Ref<M>,
+) -> Result<(), WatchError> {
     let .Some(mine) = share_mail<M>(watcher.order.mail) else { return .Err(.WatcherStopped) }
-    let entry = Watcher { target: target.id, order: watcher.order, inbox: mine.inbox.share() }
+    let inbox = mine.inbox.share()
     drop_mail(move mine)
-    enlist<N>(target.order.mail, move entry)
+    enlist<N>(target.order.mail, target.id, watcher.order, move inbox)
 }
