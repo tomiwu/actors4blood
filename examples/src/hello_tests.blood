@@ -1,0 +1,5 @@
+namespace examples
+
+test "greeting names the library release" {
+    assert greeting() == "actors4blood 0.1.0"
+}

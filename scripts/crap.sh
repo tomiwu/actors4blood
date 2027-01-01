@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# CRAP gate. Every function of every package must have a CRAP score below 6.
+# crap4blood analyzes one package at a time, so each package runs in a private copy that is its own workspace.
+# Needs blood, Clang and bloodwork on PATH (see scripts/install-bloodwork.sh).
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+THRESHOLD=6
+MEMBERS=(packages/actors4blood packages/actors4blood-testkit bench examples)
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+
+bash "$ROOT/scripts/fetch-crap4blood.sh" "$tmp/crap4blood-src"
+(cd "$tmp/crap4blood-src" && blood build crap4blood.main --release -o "$tmp/crap4blood")
+
+analyze() {
+  local dir="$1" copy="$tmp/copy" other members='"."'
+  rm -rf "$copy" && mkdir -p "$copy/deps"
+  cp -r "$ROOT/$dir/." "$copy"
+  for other in "${MEMBERS[@]}"; do
+    [ "$other" = "$dir" ] && continue
+    cp -r "$ROOT/$other" "$copy/deps/$(basename "$other")"
+    members="$members, \"deps/$(basename "$other")\""
+  done
+  printf 'Workspace {\n    members: [%s]\n}\n' "$members" > "$copy/workspace.blood"
+  "$tmp/crap4blood" "$copy" --threshold "$THRESHOLD" > "$tmp/report" || { cat "$tmp/report" >&2; exit 1; }
+  cat "$tmp/report" >&2
+  sed -n 's/^PASS \([0-9][0-9]*\) functions$/\1/p' "$tmp/report"
+}
+
+total=0
+for dir in "${MEMBERS[@]}"; do
+  echo "== $dir"
+  count="$(analyze "$dir")"
+  total=$((total + count))
+done
+[ "$total" -gt 0 ] || { echo "crap FAIL: no function was analyzed" >&2; exit 1; }
+echo "crap: $total functions below CRAP $THRESHOLD"

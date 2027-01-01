@@ -1,0 +1,5 @@
+namespace actors4blood_testkit
+
+test "testkit reports the core release" {
+    assert version() == "0.1.0"
+}
