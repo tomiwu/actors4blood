@@ -1,0 +1,21 @@
+# actors4blood
+
+actors4blood is an actor library for the [Blood](https://blood-lang.org) programming language.
+
+Status: in development. There is no release yet. See [docs/PRD.md](docs/PRD.md) for the plan and [docs/overview.md](docs/overview.md) for the design.
+
+## Goals
+
+- Typed actors with moved messages and a linear reply, so a lost message does not compile.
+- Bounded mailboxes and supervision of declared errors.
+- Actors that run in parallel on named execution contexts.
+- Later versions add streams, network adapters, agents, persistence and telemetry.
+
+## Requirements
+
+- Blood 0.0.30
+- Clang 16 or later
+
+## License
+
+This repository is public because actors4blood is a generic library. It is available under the [MIT license](LICENSE).
