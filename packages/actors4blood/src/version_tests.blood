@@ -1,0 +1,5 @@
+namespace actors4blood
+
+test "version names the package release" {
+    assert version() == "0.1.0"
+}

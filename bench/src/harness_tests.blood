@@ -1,0 +1,6 @@
+namespace bench
+
+test "the smoke benchmark runs to the end" {
+    let b = std.perf.Bencher.new("smoke")
+    assert bench_harness_smoke(mut b) > 0u64
+}

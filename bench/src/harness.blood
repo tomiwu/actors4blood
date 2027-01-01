@@ -1,0 +1,9 @@
+namespace bench
+
+pub fn bench_harness_smoke(mut b: std.perf.Bencher) -> u64 {
+    let acc: u64 = 0u64
+    while b.step() {
+        acc = acc.wrapping_add(actors4blood.version().len()).black_box()
+    }
+    acc
+}

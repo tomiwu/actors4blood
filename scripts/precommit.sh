@@ -1,15 +1,45 @@
 #!/usr/bin/env bash
 # Run every local check in the same order as CI. Stop at the first failure.
-# Before the CI issue is merged, this script checks only the repository documents.
-# The CI issue replaces this block with check, lint, test, build, crap, bench and consumers.
+# Blood has no formatter.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-for f in README.md LICENSE docs/PRD.md docs/overview.md docs/CODING_STANDARDS.md GLOSSARY.md CLAUDE.md; do
-  [ -s "$f" ] || { echo "missing: $f" >&2; exit 1; }
-done
-if git ls-files --error-unmatch .sandcastle/.env >/dev/null 2>&1; then
-  echo ".sandcastle/.env must not be tracked" >&2
-  exit 1
-fi
-echo "precommit: document checks passed (CI checks come with the CI issue)"
+step() {
+  printf '\n==> %s\n' "$1"
+}
+
+tools="$(mktemp -d)"
+trap 'rm -rf "$tools"' EXIT
+command -v bloodwork >/dev/null || bash scripts/install-bloodwork.sh "$tools/bin"
+export PATH="$tools/bin:$PATH"
+
+step "check"
+bash scripts/require-clang.sh >/dev/null
+blood check
+
+step "lint"
+blood lint
+python3 scripts/check_repo.py
+
+step "test"
+blood test
+python3 scripts/check_repo_test.py
+python3 scripts/bench_compare_test.py
+[ -x .sandcastle/node_modules/.bin/tsx ] || npm ci --no-audit --no-fund --prefix .sandcastle
+npm --prefix .sandcastle run test:loop
+.sandcastle/node_modules/.bin/tsx scripts/secret-log-test.mts
+
+step "build"
+scripts/build-examples.sh
+
+step "crap"
+scripts/verify-crap-tools.sh
+scripts/crap.sh
+
+step "bench"
+scripts/bench.sh
+
+step "consumers"
+scripts/consumers.sh
+
+printf '\nprecommit: all checks passed\n'
