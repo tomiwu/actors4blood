@@ -6,7 +6,7 @@ actors4blood is a workspace of small Blood packages. v0.1 contains the core pack
 sender --move message--> mailbox (bounded, 256) --> worker --> actor handler (move state, move message)
                                    |                                  |
                                    |                                  +--> linear Reply --> sender
-                                   +--> full: tell waits or fails
+                                   +--> full: tell waits up to a timeout, then fails
 supervision: declared error --> restart | stop | escalate
 event hooks --> event data (visualization, observability, audit; later versions)
 ```

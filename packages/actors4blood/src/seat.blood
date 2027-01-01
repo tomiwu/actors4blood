@@ -1,9 +1,9 @@
 namespace actors4blood
 
-priv linear struct Seat<S, M> { mailbox: std.sync.Channel<M>, state: S }
+priv linear struct Seat<S, M> { mailbox: Mailbox<M>, state: S }
 
-priv fn bury<S, M: ?Discard + std.Portable>(move mailbox: std.sync.Channel<M>, spec: ActorSpec<S, M>) -> Outcome {
-    let pending = std.sync.Channel.into_vec(move mailbox)
+priv fn bury<S, M: ?Discard + std.Portable>(move mailbox: Mailbox<M>, spec: ActorSpec<S, M>) -> Outcome {
+    let pending = take_all(move mailbox)
     let dead_letters = pending.len()
     Vec.drain_with(move pending) { move msg => (spec.dead_letter)(move msg) }
     .Stopped { dead_letters }
@@ -12,8 +12,8 @@ priv fn bury<S, M: ?Discard + std.Portable>(move mailbox: std.sync.Channel<M>, s
 priv fn seat_actor<S: std.Portable + std.Storable, M: ?Discard + std.Portable>(
     move state: S, spec: ActorSpec<S, M>, role: u64, move inbox: std.sync.Sink<Order>,
 ) -> Option<Order> {
-    let mailbox = std.sync.Channel.new<M>(spec.capacity)
-    let .Some(mail) = open_mail(move Mail { mailbox: mailbox.sink(), inbox }) else {
+    let mailbox = new_mailbox<M>(spec.capacity)
+    let .Some(mail) = open_mail(mail_to(mailbox, move inbox)) else {
         let _ = bury(move mailbox, spec)
         return .None
     }
@@ -34,7 +34,7 @@ priv fn stay<S: std.Portable + std.Storable, M: ?Discard + std.Portable>(move le
 }
 
 priv fn leave<S: std.Portable + std.Storable, M: ?Discard + std.Portable>(
-    move lease: std.hot.BoxLease<Seat<S, M>>, move mailbox: std.sync.Channel<M>, mail: u64, spec: ActorSpec<S, M>,
+    move lease: std.hot.BoxLease<Seat<S, M>>, move mailbox: Mailbox<M>, mail: u64, spec: ActorSpec<S, M>,
 ) -> Outcome {
     close_mail<M>(mail)
     std.hot.box_retire(move lease)
@@ -45,12 +45,12 @@ priv fn handle_next<S: std.Portable + std.Storable, M: ?Discard + std.Portable>(
     move lease: std.hot.BoxLease<Seat<S, M>>, move seat: Seat<S, M>, mail: u64, spec: ActorSpec<S, M>,
 ) -> Outcome {
     let Seat { mailbox, state } = move seat
-    match move mailbox.try_recv() {
-        .Ok(msg) => match move (spec.handle)(move state, move msg) {
+    match move take_next(mailbox) {
+        .Some(msg) => match move (spec.handle)(move state, move msg) {
             .Ok(.Continue { state: next }) => stay(move lease, move Seat { mailbox, state: next }),
             .Ok(.Stop) | .Err(_) => leave(move lease, move mailbox, mail, spec),
         },
-        .Err(_) => stay(move lease, move Seat { mailbox, state }),
+        .None => stay(move lease, move Seat { mailbox, state }),
     }
 }
 

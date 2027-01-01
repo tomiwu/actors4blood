@@ -10,6 +10,8 @@ linear enum Query {
 
 priv const DEAD: u64 = 1000
 
+priv const PATIENT_MS: u64 = 5000
+
 priv fn answer(total: u64, move reply: Reply<u64>, move late: std.sync.Sink<u64>) -> () {
     if Reply.send(move reply, total) is .Err(r) && r.reason == RejectReason.Gone { let _ = late.send(r.msg) }
     std.sync.Sink.release(move late)
@@ -76,13 +78,13 @@ priv fn try_note(r: Ref<Query>, value: u64, log: std.sync.Channel<u64>) -> Optio
     refused(Ref.try_tell(r, Query.Note { value, log: log.sink() }))
 }
 
-priv fn note_waiting(r: Ref<Query>, value: u64, log: std.sync.Channel<u64>) -> Option<RejectReason> {
-    refused(Ref.tell(r, Query.Note { value, log: log.sink() }))
+priv fn note_waiting(r: Ref<Query>, value: u64, log: std.sync.Channel<u64>, timeout_ms: u64) -> Option<RejectReason> {
+    refused(Ref.tell(r, Query.Note { value, log: log.sink() }, timeout_ms))
 }
 
 priv fn note_until_refused(r: Ref<Query>, log: std.sync.Channel<u64>) -> Option<RejectReason> {
     let reason: Option<RejectReason> = .None
-    while reason is .None { reason = note_waiting(r, 2, log) }
+    while reason is .None { reason = note_waiting(r, 2, log, PATIENT_MS) }
     reason
 }
 
