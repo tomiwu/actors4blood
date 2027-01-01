@@ -255,12 +255,12 @@ export const modelOfLabel = (label: string) =>
 // ---------- Reviewer selection ----------
 // Owner rule 2027-01-01 for actors4blood: Claude writes the code. The Cursor CLI with a Grok model
 // checks the style and reviews the code. Grok models are allowed only for this reviewer.
-export const DEFAULT_REVIEW_CURSOR_MODELS = "grok-5-high,grok-4.7-high,gpt-6-luna-medium";
+export const DEFAULT_REVIEW_CURSOR_MODELS = "grok-5-high,grok-4.7-high";
 
 type Env = Record<string, string | undefined>;
 
 export const isDisallowedCursorModel = (m: string) =>
-  /composer|^grok-|cursor-grok|-fast$/.test(m);
+  /composer|^grok-|cursor-grok|fast/i.test(m);
 
 export function reviewAgent(env: Env = process.env): "claude" | "cursor" {
   const value = env.REVIEW_AGENT ?? "claude";
@@ -286,7 +286,7 @@ export function cursorReviewCandidates(env: Env = process.env): string[] {
       !/composer|fast/.test(m));
   if (!models.length || !models.every(allowed))
     throw new Error(
-      `REVIEW_CURSOR_MODELS must contain allowed ids (no Composer 2.5, no -fast; Grok only when REVIEW_AGENT=cursor): ${models.join(",")}`,
+      `REVIEW_CURSOR_MODELS must contain allowed ids (no Composer model of any version, no -fast; Grok only when REVIEW_AGENT=cursor): ${models.join(",")}`,
     );
   return models;
 }

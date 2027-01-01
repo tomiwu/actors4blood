@@ -94,16 +94,16 @@ if [ "${LOOP_WORKERS}" != "1" ]; then
   echo "LOOP_WORKERS must be 1 unless a dated owner rule says otherwise" >&2
   exit 1
 fi
-# Blueprint v0.4: Claude Code is primary. Cursor CLI fallback chain on a Claude limit.
+# Owner rule 2027-01-01: Claude Code is primary. Cursor CLI fallback chain on a Claude limit.
 export AGENT_PRIMARY=claude
 export CURSOR_FALLBACK=1
 export CLAUDE_MODEL="${CLAUDE_MODEL:-claude-sonnet-5-5}"
 export REVIEW_MODEL="${REVIEW_MODEL:-claude-opus-5-5}"
-export CURSOR_MODELS="${CURSOR_MODELS:-gemini-4-hydrogen-medium,gpt-6-luna-medium,claude-haiku-5-5-medium,gemini-4-neon-medium,gpt-6.1-sol-medium,claude-sonnet-5-5-high,claude-opus-5-5-medium}"
+export CURSOR_MODELS="${CURSOR_MODELS:-claude-opus-5-6-high,gpt-6.3-astra-high}"
 export CURSOR_REVIEW_MODEL="${CURSOR_REVIEW_MODEL:-gpt-6-luna-medium}"
 # Owner rule 2027-01-01: Claude writes the code. The Cursor CLI checks the style and reviews it.
 export REVIEW_AGENT="${REVIEW_AGENT:-cursor}"
-export REVIEW_CURSOR_MODELS="${REVIEW_CURSOR_MODELS:-grok-5-high,grok-4.7-high,gpt-6-luna-medium}"
+export REVIEW_CURSOR_MODELS="${REVIEW_CURSOR_MODELS:-grok-5-high,grok-4.7-high}"
 case "$REVIEW_AGENT" in
   cursor)
     [ -n "${CURSOR_API_KEY:-}" ] || { echo "REVIEW_AGENT=cursor needs CURSOR_API_KEY in .sandcastle/.env. Add the key and start the loop again." >&2; exit 1; }

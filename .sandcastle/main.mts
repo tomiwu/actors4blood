@@ -27,13 +27,13 @@
 //  8. ## Verification = the command and the pasted tail of its real output; before/after numbers.
 //  9. Effort per phase (EFFORT_<PHASE>; a format/lint-only fixer uses low).
 //  Status file STATUS_FILE (JSON: phase, model, issue, startedAt, lastOutputAt).
-// 10. Cursor CLI (local `agent` only, never Cursor cloud agents). Blueprint v0.4 (owner rule, 2026-12-11):
+// 10. Cursor CLI (local `agent` only, never Cursor cloud agents). Owner rule 2027-01-01:
 //     Claude Code stays the primary agent. A Claude limit changes to the Cursor CLI fallback chain
-//     until the reset: gemini-4-hydrogen-medium, gpt-6-luna-medium, claude-haiku-5-5-medium, then the
-//     stronger set gemini-4-neon-medium, gpt-6.1-sol-medium, claude-sonnet-5-5-high,
-//     claude-opus-5-5-medium. CURSOR_MODELS (comma list) overrides the chain. The reviewer uses a
+//     until the reset: claude-opus-5-6-high, then gpt-6.3-astra-high.
+//     Owner rule 2027-01-01 replaces the blueprint v0.4 fallback order.
+//     CURSOR_MODELS (comma list) overrides the chain. The reviewer uses a
 //     different allowed model (CURSOR_REVIEW_MODEL, default gpt-6-luna-medium; Hydrogen when the
-//     author is Luna). Never Composer 2.5 or Grok 4.7, except for the Cursor reviewer below. No -fast model.
+//     author is Luna). Never Composer (any version) or Grok 4.7, except for the Cursor reviewer below. No -fast model.
 //     Owner rule 2027-01-01: REVIEW_AGENT=cursor always uses REVIEW_CURSOR_MODELS for the reviewer.
 //     Only that reviewer can use grok-* models. REVIEW_AGENT=claude keeps the review behavior above. AGENT_PRIMARY=cursor (not the
 //     normal mode) makes the Cursor chain the only agent. The key must be a CURSOR_API_KEY line in
@@ -89,15 +89,10 @@ const PAUSE_MINUTES = Number(process.env.PAUSE_MINUTES ?? "30");
 const MAX_PAUSES = Number(process.env.MAX_PAUSES ?? "12");
 const LIMIT_MAX_HOURS = Number(process.env.LIMIT_MAX_HOURS ?? "6");
 // Cursor CLI fallback (rule 10). Local CLI only, never Cursor cloud agents.
-// Blueprint v0.4 fallback order. Real ids from `agent --list-models` (2026-12-11).
+// Owner rule 2027-01-01. Real ids from agent --list-models (2027-01-01).
 const CURSOR_DEFAULT_MODELS = [
-  "gemini-4-hydrogen-medium",
-  "gpt-6-luna-medium",
-  "claude-haiku-5-5-medium",
-  "gemini-4-neon-medium",
-  "gpt-6.1-sol-medium",
-  "claude-sonnet-5-5-high",
-  "claude-opus-5-5-medium",
+  "claude-opus-5-6-high",
+  "gpt-6.3-astra-high",
 ];
 const CURSOR_MODELS = (
   process.env.CURSOR_MODELS ??
@@ -109,7 +104,7 @@ const CURSOR_MODELS = (
   .filter(Boolean);
 if (!CURSOR_MODELS.length || CURSOR_MODELS.some(isDisallowedCursorModel))
   throw new Error(
-    `Cursor fallback models must be allowed ids (no Composer 2.5, no Grok, no -fast): ${CURSOR_MODELS.join(",")}`,
+    `Cursor fallback models must be allowed ids (no Composer model of any version, no Grok, no -fast): ${CURSOR_MODELS.join(",")}`,
   );
 const CURSOR_MODEL = CURSOR_MODELS[0];
 

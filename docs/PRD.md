@@ -110,12 +110,13 @@ A local test on Blood 0.0.30 proved this form with a `file://` repository.
 
 GATE=github. GitHub Actions runs the jobs, and branch protection on main requires every job. The loop squash-merges with `--match-head-commit` when every required check on the head SHA has conclusion "success".
 
-### Models
+### Model use
 
 - Claude Code writes the code (`CLAUDE_CODE_OAUTH_TOKEN`).
 - The reviewer is the Cursor CLI with `grok-4.7-high`. This is an owner decision for this repo. It overrides the blueprint line that does not recommend Grok for review. `grok-5` replaces it when it is available.
-- Claude limit fallback for the author, blueprint v0.4 order: gemini-4-hydrogen-medium, gpt-6-luna-medium, claude-haiku-5-5-medium, then gemini-4-neon-medium, gpt-6.1-sol-medium, claude-sonnet-5-5-high, claude-opus-5-5-medium. The loop goes back to Claude after the reset.
-- The fallback author chain never uses a Grok model, Composer 2.5 or a `-fast` model.
+- Claude limit fallback for the author (owner rule 2027-01-01, replaces the blueprint v0.4 fallback order): the local Cursor CLI uses `claude-opus-5-6-high`, then `gpt-6.3-astra-high`. The loop goes back to Claude Code after the limit resets.
+- Reviewer order: `grok-5-high` when available, else `grok-4.7-high`.
+- No agent uses Composer (any version) or a `-fast` model variant. The fallback author chain does not use Grok models.
 
 ## 5. Limits
 

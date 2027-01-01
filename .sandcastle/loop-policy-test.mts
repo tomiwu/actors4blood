@@ -91,8 +91,8 @@ check(
 const chain = [
   "Claude Code (claude-opus-5-5)",
   "Claude Code (claude-sonnet-5-5)",
-  "Cursor CLI (composer-2.5)",
-  "Cursor CLI (cursor-grok-4.5-high)",
+  "Cursor CLI (claude-opus-5-6-high)",
+  "Cursor CLI (gpt-6.3-astra-high)",
 ];
 check(
   "chain: Claude limit on Opus skips Sonnet",
@@ -103,7 +103,7 @@ check(
   nextAgentAfterStall(chain, 0, "model not found") === 1,
 );
 check(
-  "chain: Composer stall -> Grok",
+  "chain: first Cursor fallback stall -> second Cursor fallback",
   nextAgentAfterStall(chain, 2, "usage limit") === 3,
 );
 check("chain: last agent -> -1", nextAgentAfterStall(chain, 3, "x") === -1);
@@ -116,7 +116,7 @@ check(
   agentBeforePhase(chain, 2, now - 1, now) === 0,
 );
 check(
-  "stay on Composer before the reset",
+  "stay on Cursor fallback before the reset",
   agentBeforePhase(chain, 2, now + 60_000, now) === 2,
 );
 check(
@@ -224,12 +224,12 @@ check(
   const candidates = cursorReviewCandidates({ REVIEW_AGENT: "cursor" });
   check(
     "review models: default order",
-    same(candidates, ["grok-5-high", "grok-4.7-high", "gpt-6-luna-medium"]),
+    same(candidates, ["grok-5-high", "grok-4.7-high"]),
   );
   const current = availableCursorModels(candidates, listed);
   check(
     "review models: skip unknown id",
-    same(current.models, ["grok-4.7-high", "gpt-6-luna-medium"]) &&
+    same(current.models, ["grok-4.7-high"]) &&
       same(current.skipped, ["grok-5-high"]),
   );
   const future = availableCursorModels(
@@ -306,7 +306,7 @@ check(
   );
   check(
     "review fallback: all failures return an error",
-    !exhausted.ok && exhausted.failure === "failed gpt-6-luna-medium",
+    !exhausted.ok && exhausted.failure === "failed grok-4.7-high",
   );
 
   const start = readFileSync(join(import.meta.dirname, "..", "scripts", "start-loop.sh"), "utf8");
@@ -314,7 +314,7 @@ check(
     "start script: Cursor review defaults",
     start.includes("export REVIEW_AGENT=") &&
       start.includes("cursor}") &&
-      start.includes("grok-5-high,grok-4.7-high,gpt-6-luna-medium"),
+      start.includes("grok-5-high,grok-4.7-high}"),
   );
   const prompt = readFileSync(join(import.meta.dirname, "review-prompt.md"), "utf8");
   check(
@@ -323,6 +323,23 @@ check(
       prompt.includes("**Style.** Read " + String.fromCharCode(96) + "docs/CODING_STANDARDS.md" + String.fromCharCode(96)),
   );
   const main = readFileSync(join(import.meta.dirname, "main.mts"), "utf8");
+  const defaults = main.split("const CURSOR_DEFAULT_MODELS = [")[1]?.split("];")[0] ?? "";
+  const defaultModels = defaults.split('"').filter((_, i) => i % 2 === 1);
+  check(
+    "main: default fallback order",
+    same(defaultModels, ["claude-opus-5-6-high", "gpt-6.3-astra-high"]),
+    JSON.stringify(defaultModels),
+  );
+  check(
+    "start script: default fallback order",
+    start.includes(":-claude-opus-5-6-high,gpt-6.3-astra-high}"),
+  );
+  check(
+    "default fallback models are allowed",
+    defaultModels.length > 0 && defaultModels.every((m) => !isDisallowedCursorModel(m)),
+  );
+  for (const bad of ["composer-1", "composer-2.5", "composer-3", "Composer-4", "cursor-composer", "claude-opus-5-6-high-fast", "gpt-6.3-astra-high-fast"])
+    check("fallback models: reject " + bad, isDisallowedCursorModel(bad));
   check(
     "main: implementer models remain restricted",
     main.includes("CURSOR_MODELS.some(isDisallowedCursorModel)") &&
