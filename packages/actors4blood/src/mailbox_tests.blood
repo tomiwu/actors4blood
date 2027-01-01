@@ -8,8 +8,14 @@ priv fn mail_for(m: Mailbox<u64>) -> Mail<u64> {
     mail_to(m, inbox.sink(), late.sink())
 }
 
+priv fn quiet_mailbox(capacity: u64) -> Mailbox<u64> {
+    let events = std.sync.Channel.new<Event>(0)
+    defer std.sync.Channel.release(move events)
+    new_mailbox<u64>(capacity, events.sink())
+}
+
 priv fn offer(mail: Mail<u64>, msg: u64, timeout_ms: u64) -> Option<RejectReason> {
-    deliver(mail, Order { role: 0, seat: 0, mail: 0 }, msg, timeout_ms).err().map({ move r => r.reason })
+    deliver(mail, Order { role: 0, seat: 0, mail: 0, actor: ActorId { value: 1 } }, msg, timeout_ms).err().map({ move r => r.reason })
 }
 
 priv fn wait_in(r: Ref<u64>, ready: std.sync.Latch) -> Option<RejectReason> {
@@ -18,9 +24,9 @@ priv fn wait_in(r: Ref<u64>, ready: std.sync.Latch) -> Option<RejectReason> {
 }
 
 test "a closed mailbox wakes every waiting sender and keeps its messages" {
-    let mailbox = new_mailbox<u64>(1)
+    let mailbox = quiet_mailbox(1)
     let .Some(mail) = open_mail(mail_for(mailbox)) else { assert false; return }
-    let r: Ref<u64> = Ref { id: ActorId { value: 1 }, order: Order { role: 0, seat: 0, mail } }
+    let r: Ref<u64> = Ref { id: ActorId { value: 1 }, order: Order { role: 0, seat: 0, mail, actor: ActorId { value: 1 } } }
     let ready = std.sync.Latch.new(2)
     assert Ref.try_tell(r, 1).is_ok()
     provide { std.tasks.PoolTasks } {
@@ -38,7 +44,7 @@ test "a closed mailbox wakes every waiting sender and keeps its messages" {
 }
 
 test "a taken message frees one place" {
-    let mailbox = new_mailbox<u64>(1)
+    let mailbox = quiet_mailbox(1)
     let mail = mail_for(mailbox)
     defer drop_mail(move mail)
     assert [offer(mail, value, 0) for value in 1..=2u64] == [.None, .Some(.Full)]
@@ -49,7 +55,7 @@ test "a taken message frees one place" {
 }
 
 test "a mailbox with the largest capacity closes" {
-    let mailbox = new_mailbox<u64>(std.u64.MAX)
+    let mailbox = quiet_mailbox(std.u64.MAX)
     let mail = mail_for(mailbox)
     release_mail(copy_mail(mail))
     assert offer(mail, 1, 0) == .Some(.Stopped)

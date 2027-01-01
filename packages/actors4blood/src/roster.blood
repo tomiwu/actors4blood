@@ -4,7 +4,7 @@ namespace actors4blood
 priv enum Phase { Check, Handle, Close, Drain, Halt, Notice { notice: StopNotice } }
 
 @derive(Copy)
-priv struct Order { role: u64, seat: u64, mail: u64 }
+priv struct Order { role: u64, seat: u64, mail: u64, actor: ActorId }
 
 @derive(Copy)
 pub struct Activation { priv order: Order, priv phase: Phase }

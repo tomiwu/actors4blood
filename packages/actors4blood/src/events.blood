@@ -26,3 +26,16 @@ pub shareable service EventSink default EventSink.Discard {
 pub layer EventSink.Discard: EventSink {
     fn record(record: EventRecord) { }
 }
+
+priv fn emit(events: std.sync.Sink<Event>, move event: Event) -> () { let _ = events.try_send(move event) }
+
+priv fn publish(events: std.sync.Channel<Event>, mut seq: u64) -> () needs { EventSink } {
+    while events.try_recv() is .Ok(event) {
+        seq = seq + 1
+        EventSink.record(EventRecord { seq, event })
+    }
+}
+
+priv fn flush(events: std.sync.Channel<Event>, seq: std.sync.Shared<std.sync.Mutex<u64>>) -> () needs { EventSink } {
+    if events.len() > 0 { std.sync.Shared.with_mutex(seq, { mut n => publish(events, mut n) }) }
+}

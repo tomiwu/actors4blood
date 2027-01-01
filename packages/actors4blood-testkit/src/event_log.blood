@@ -5,6 +5,10 @@ pub service EventLog {
 }
 
 pub layer EventLog.Memory: actors4blood.EventSink, EventLog {
-    fn record(record: actors4blood.EventRecord) { }
-    fn take() -> Result<Vec<actors4blood.EventRecord>, TestkitError> { .Err(.NotImplemented) }
+    let store: std.sync.Shared<std.sync.Mutex<Vec<actors4blood.EventRecord>>> =
+        std.sync.Shared.new_mutex(Vec.new<actors4blood.EventRecord>())
+    fn record(record: actors4blood.EventRecord) { std.sync.Shared.with_mutex(store, { mut all => all.push(record.clone()) }) }
+    fn take() -> Result<Vec<actors4blood.EventRecord>, TestkitError> {
+        .Ok(std.sync.Shared.with_mutex(store, { mut all => std.mem.take(mut all) }))
+    }
 }

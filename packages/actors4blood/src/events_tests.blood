@@ -1,0 +1,218 @@
+namespace actors4blood
+
+pub service Captured { fn take() -> Vec<EventRecord>; }
+
+pub layer EventSink.Capture: EventSink, Captured {
+    let store: std.sync.Shared<std.sync.Mutex<Vec<EventRecord>>> = std.sync.Shared.new_mutex(Vec.new<EventRecord>())
+    fn record(record: EventRecord) { std.sync.Shared.with_mutex(store, { mut all => all.push(record.clone()) }) }
+    fn take() -> Vec<EventRecord> { std.sync.Shared.with_mutex(store, { mut all => std.mem.take(mut all) }) }
+}
+
+priv fn traced(make: () -> ActorSpec<u64, Cmd>, script: (Ref<Cmd>) -> ()) -> Vec<EventRecord>
+    needs { std.tasks.Tasks, EventSink, Captured } fails { SystemError } {
+    let _ = System.run(SystemConfig.standard(1, 1), cells) { mut sys =>
+        if (try System.spawn(mut sys, make())).ok() is .Some(r) { script(r) }
+    }?
+    Captured.take()
+}
+
+priv fn events_of(records: Vec<EventRecord>) -> Vec<Event> { [r.event.clone() for r in records] }
+
+priv fn one() -> ActorId { ActorId { value: 1 } }
+
+priv fn spawned(name: str) -> Event { .Spawned { actor: one(), name: name.clone(), context: "default" } }
+
+priv fn enqueued(depth: u64) -> Event { .Enqueued { actor: one(), depth } }
+
+test "events: start, message and stop arrive in order with numbers from 1" {
+    provide { std.tasks.Tasks.Deterministic, EventSink.Capture } {
+        let records = traced(plain, { r => let _ = put(r, Cmd.Add { value: 1 }); Ref.stop(r) })?
+        assert [r.seq for r in records] == [1, 2, 3, 4]
+        assert events_of(records) == [spawned("plain"), enqueued(1), .Handled { actor: one() }, .Stopped { actor: one(), reason: .Requested }]
+    }
+}
+
+test "events: a restart shows the failure, the restart and the stop at shutdown" {
+    provide { std.tasks.Tasks.Deterministic, EventSink.Capture } {
+        let records = traced(retrier, { r => let _ = put(r, Cmd.Boom) })?
+        assert events_of(records) == [
+            spawned("retrier"), enqueued(1),
+            .Failed { actor: one(), error: boom(), directive: .Restart },
+            .Restarted { actor: one(), count: 1 },
+            .Stopped { actor: one(), reason: .Shutdown },
+        ]
+    }
+}
+
+test "events: an escalation shows Escalated before Stopped with the reason Directive" {
+    provide { std.tasks.Tasks.Deterministic, EventSink.Capture } {
+        let records = traced(escalator, { r => let _ = put(r, Cmd.Boom) })?
+        assert events_of(records) == [
+            spawned("escalator"), enqueued(1),
+            .Failed { actor: one(), error: boom(), directive: .Escalate },
+            .Escalated { actor: one(), error: boom() },
+            .Stopped { actor: one(), reason: .Directive },
+        ]
+    }
+}
+
+test "events: a stop directive shows Failed and Stopped" {
+    provide { std.tasks.Tasks.Deterministic, EventSink.Capture } {
+        let records = traced(plain, { r => let _ = put(r, Cmd.Boom) })?
+        assert events_of(records) == [
+            spawned("plain"), enqueued(1),
+            .Failed { actor: one(), error: boom(), directive: .Stop },
+            .Stopped { actor: one(), reason: .Directive },
+        ]
+    }
+}
+
+test "events: a full mailbox shows Rejected with the reason Full" {
+    provide { std.tasks.Tasks.Deterministic, EventSink.Capture } {
+        let records = traced(tiny, { r => let _ = put(r, Cmd.Add { value: 1 }); let _ = put(r, Cmd.Add { value: 2 }) })?
+        assert events_of(records) == [
+            spawned("tiny"), enqueued(1), .Rejected { actor: one(), reason: .Full },
+            .Handled { actor: one() }, .Stopped { actor: one(), reason: .Shutdown },
+        ]
+    }
+}
+
+test "events: a message behind a stop request shows DeadLetter before Stopped" {
+    provide { std.tasks.Tasks.Deterministic, EventSink.Capture } {
+        let records = traced(plain, { r =>
+            let _ = put(r, Cmd.Add { value: 1 })
+            Ref.stop(r)
+            let _ = put(r, Cmd.Add { value: 2 })
+        })?
+        assert events_of(records) == [
+            spawned("plain"), enqueued(1), enqueued(2), .Handled { actor: one() },
+            .DeadLetter { actor: one() }, .Stopped { actor: one(), reason: .Requested },
+        ]
+    }
+}
+
+priv fn actor_of(e: Event) -> ActorId {
+    match e {
+        .Spawned { actor, name: _, context: _ } | .Enqueued { actor, depth: _ } | .Rejected { actor, reason: _ } => actor,
+        .Handled { actor } | .DeadLetter { actor } | .Restarted { actor, count: _ } | .Stopped { actor, reason: _ } => actor,
+        .Failed { actor, error: _, directive: _ } | .Escalated { actor, error: _ } => actor,
+    }
+}
+
+priv fn of_actor(records: Vec<EventRecord>, actor: u64) -> Vec<Event> {
+    [r.event.clone() for r in records if actor_of(r.event).value == actor]
+}
+
+priv fn starts_and_ends(events: Vec<Event>) -> bool {
+    match (events[0].clone(), events[events.len() - 1].clone()) {
+        (.Spawned { .. }, .Stopped { .. }) => true,
+        _ => false,
+    }
+}
+
+priv fn is_queued(e: Event) -> bool { match e { .Enqueued { .. } => true, _ => false } }
+
+priv fn is_done(e: Event) -> bool { match e { .Handled { .. } | .DeadLetter { .. } => true, _ => false } }
+
+priv fn is_rejected(e: Event) -> bool { match e { .Rejected { .. } => true, _ => false } }
+
+priv fn enqueued_before_done(events: Vec<Event>) -> bool {
+    let waiting: u64 = 0
+    for e in events {
+        if is_queued(e) { waiting = waiting + 1 }
+        if is_done(e) {
+            if waiting == 0 { return false }
+            waiting = waiting - 1
+        }
+    }
+    true
+}
+
+priv fn send_adds(r: Ref<Cmd>, count: u64) -> () { for _ in 0..count { let _ = put(r, Cmd.Add { value: 1 }) } }
+
+priv fn no_state() -> Result<u64, ActorError> { .Err(boom()) }
+
+priv fn broken_plain() -> ActorSpec<u64, Cmd> { ActorSpec { init: no_state, ..plain() } }
+
+priv fn stopped_now(r: Ref<Cmd>) -> bool {
+    for _ in 0..5000u64 {
+        if !put(r, Cmd.Add { value: 1 }) { return true }
+        let _ = std.sync.Latch.new(1).wait_timeout(std.time.millis(1))
+    }
+    false
+}
+
+test "events: two workers give consecutive numbers and a stable order for each actor" {
+    provide { std.tasks.PoolTasks, EventSink.Capture } {
+        let _ = System.run(SystemConfig.standard(2, 1), cells) { mut sys =>
+            if (try System.spawn(mut sys, plain())).ok() is .Some(first) { send_adds(first, 20) }
+            if (try System.spawn(mut sys, watcher())).ok() is .Some(second) { send_adds(second, 20) }
+        }?
+        let records = Captured.take()
+        assert [r.seq for r in records] == [n for n in 1..=records.len()]
+        assert records.len() == 2 * (1 + 20 + 20 + 1)
+        for actor in 1..=2u64 {
+            let events = of_actor(records, actor)
+            assert starts_and_ends(events)
+            assert enqueued_before_done(events)
+            assert events.clone().count(is_queued) == 20
+            assert events.count(is_done) == 20
+        }
+    }
+}
+
+test "events: a used-up restart limit shows Failed, Escalated and Stopped" {
+    provide { std.tasks.Tasks.Deterministic, EventSink.Capture } {
+        let records = traced(limited, { r => let _ = put(r, Cmd.Boom); let _ = put(r, Cmd.Boom) })?
+        assert events_of(records) == [
+            spawned("limited"), enqueued(1), enqueued(2),
+            .Failed { actor: one(), error: boom(), directive: .Restart },
+            .Restarted { actor: one(), count: 1 },
+            .Failed { actor: one(), error: boom(), directive: .Escalate },
+            .Escalated { actor: one(), error: boom() },
+            .Stopped { actor: one(), reason: .Directive },
+        ]
+    }
+}
+
+test "events: a permanent child that hits the restart limit after Stop escalates with restart limit" {
+    provide { std.tasks.Tasks.Deterministic, EventSink.Capture } {
+        let records = traced(permanent, { r => let _ = put(r, Cmd.Quit); let _ = put(r, Cmd.Quit) })?
+        assert events_of(records) == [
+            spawned("permanent"), enqueued(1), enqueued(2),
+            .Handled { actor: one() }, .Restarted { actor: one(), count: 1 },
+            .Handled { actor: one() },
+            .Escalated { actor: one(), error: limit_error() },
+            .Stopped { actor: one(), reason: .Directive },
+        ]
+    }
+}
+
+test "events: init failure at spawn emits no event" {
+    provide { std.tasks.Tasks.Deterministic, EventSink.Capture } {
+        let (failed, _) = System.run(SystemConfig.standard(1, 1), cells) { mut sys =>
+            (try System.spawn(mut sys, broken_plain())).err()
+        }?
+        assert failed == .Some(.InitFailed { reason: "boom" })
+        assert Captured.take() == []
+    }
+}
+
+test "events: a send to a stopped actor emits nothing" {
+    provide { std.tasks.PoolTasks, EventSink.Capture } {
+        let (gone, _) = System.run(SystemConfig.standard(1, 1), cells) { mut sys =>
+            match (try System.spawn(mut sys, plain())).ok() {
+                .Some(r) => {
+                    Ref.stop(r)
+                    stopped_now(r) && !put(r, Cmd.Add { value: 2 })
+                },
+                .None => false,
+            }
+        }?
+        assert gone
+        let events = events_of(Captured.take())
+        assert events[0] == spawned("plain")
+        assert events[events.len() - 1] == .Stopped { actor: one(), reason: .Requested }
+        assert events.count(is_rejected) == 0
+    }
+}
