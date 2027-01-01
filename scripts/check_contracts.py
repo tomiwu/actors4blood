@@ -175,7 +175,7 @@ def check_tests(texts):
 
 
 def pending_api_errors(package, files):
-    """Testkit contract tests must call the testkit API. A check of System.start is not a test of the testkit stub."""
+    """Testkit contract tests must call the testkit API. A check of System.run is not a test of the testkit stub."""
     if package != "packages/actors4blood-testkit":
         return []
     text = "\n".join(files.values())

@@ -1,0 +1,228 @@
+namespace actors4blood
+
+linear enum Job {
+    Note { value: u64, log: std.sync.Sink<u64> }
+    Meet { latch: std.sync.Shared<std.sync.Latch>, met: std.sync.Sink<bool> }
+    Fill { me: Ref<Job>, full: std.sync.Sink<bool> }
+    Spare
+    Halt
+}
+
+priv fn note(total: u64, move log: std.sync.Sink<u64>) -> () {
+    let _ = log.send(total)
+    std.sync.Sink.release(move log)
+}
+
+priv fn meet(move latch: std.sync.Shared<std.sync.Latch>, move met: std.sync.Sink<bool>) -> () {
+    let _ = met.send(std.sync.Shared.with(latch, { l =>
+        l.count_down()
+        l.wait_timeout(std.time.millis(500))
+    }))
+    std.sync.Shared.release(move latch)
+    std.sync.Sink.release(move met)
+}
+
+priv fn fill(me: Ref<Job>, move full: std.sync.Sink<bool>) -> () {
+    while true {
+        let reason = refusal(post(me, Job.Spare))
+        if reason == .Some(.Full) { let _ = full.try_send(true) }
+        if reason == .Some(.Stopped) { break }
+    }
+    std.sync.Sink.release(move full)
+}
+
+priv fn refusal(move sent: Result<(), Rejected<Job>>) -> Option<RejectReason> {
+    match move sent {
+        .Ok(_) => .None,
+        .Err(r) => {
+            let Rejected { msg, reason } = move r
+            discard(move msg)
+            .Some(reason)
+        },
+    }
+}
+
+priv fn discard(move job: Job) -> () {
+    match move job {
+        .Note { value, log } => std.sync.Sink.release(move log),
+        .Meet { latch, met } => {
+            std.sync.Shared.release(move latch)
+            std.sync.Sink.release(move met)
+        },
+        .Fill { me, full } => std.sync.Sink.release(move full),
+        .Spare | .Halt => { },
+    }
+}
+
+priv fn work_on(move total: u64, move job: Job) -> Result<Next<u64>, ActorError> {
+    match move job {
+        .Note { value, log } => {
+            note(total + value, move log)
+            .Ok(.Continue { state: total + value })
+        },
+        .Meet { latch, met } => {
+            meet(move latch, move met)
+            .Ok(.Continue { state: total })
+        },
+        .Fill { me, full } => {
+            fill(me, move full)
+            .Ok(.Continue { state: total })
+        },
+        .Spare => .Ok(.Continue { state: total }),
+        .Halt => .Ok(.Stop),
+    }
+}
+
+priv fn from_zero() -> Result<u64, ActorError> { .Ok(0) }
+
+priv fn worker() -> ActorSpec<u64, Job> { ActorSpec { capacity: 2, ..ActorSpec.new("worker", from_zero, work_on, discard) } }
+
+priv fn worker_on(context: str) -> ActorSpec<u64, Job> { ActorSpec { context: context.clone(), ..worker() } }
+
+priv fn run_worker(a: Activation) -> Outcome { a.run(worker()) }
+
+priv fn crew(mut r: Roster) -> () { r.add("worker", run_worker) }
+
+priv fn impostor(mut r: Roster) -> () { r.add("other", run_worker) }
+
+priv fn other() -> ActorSpec<u64, u64> {
+    ActorSpec.new("other", from_zero, { move s, move m => .Ok(.Continue { state: s + m }) }, { move _m => () })
+}
+
+priv fn logged(log: std.sync.Channel<u64>) -> Vec<u64> {
+    let values: Vec<u64> = []
+    let _ = log.drain(mut values)
+    values
+}
+
+priv fn send(r: Ref<Job>, move job: Job) -> Option<RejectReason> { refusal(post(r, move job)) }
+
+priv fn no_answers() -> Vec<Option<RejectReason>> { [] }
+
+priv fn send_notes(a: Ref<Job>, b: Ref<Job>, log: std.sync.Channel<u64>) -> Vec<Option<RejectReason>> {
+    let answers = no_answers()
+    for value in [1u64, 2, 3] {
+        answers.push(send(a, .Note { value: value * 10, log: log.sink() }))
+        answers.push(send(b, .Note { value, log: log.sink() }))
+    }
+    answers
+}
+
+priv fn invite(r: Ref<Job>, latch: std.sync.Shared<std.sync.Latch>, met: std.sync.Channel<bool>) -> bool {
+    send(r, .Meet { latch: latch.share(), met: met.sink() }) == .None
+}
+
+priv fn meetings(move config: SystemConfig, first: str, second: str) -> (Vec<bool>, ShutdownReport)
+    needs { std.tasks.Tasks, EventSink } fails { SystemError } {
+    let latch = std.sync.Shared.new(std.sync.Latch.new(2))
+    let met = std.sync.Channel.new<bool>(0)
+    defer std.sync.Shared.release(move latch)
+    defer std.sync.Channel.release(move met)
+    System.run(move config, crew) { mut sys =>
+        let invited = 0u64
+        for context in [first.clone(), second.clone()] {
+            if (try System.spawn(mut sys, worker_on(context))) is .Ok(r) && invite(r, latch, met) { invited = invited + 1 }
+        }
+        let seen: Vec<bool> = []
+        for _ in 0..invited {
+            if (try met.recv()) is .Ok(v) { seen.push(v) }
+        }
+        seen
+    }?
+}
+
+test "actors on the default and the blocking context run in parallel" {
+    provide { std.tasks.PoolTasks, EventSink.Discard } {
+        let (met, report) = meetings(SystemConfig.standard(1, 1), DEFAULT_CONTEXT, BLOCKING_CONTEXT)?
+        assert met == [true, true]
+        assert report == ShutdownReport { stopped: 2, dead_letters: 0 }
+    }
+}
+
+test "actors on two workers of one context run in parallel" {
+    provide { std.tasks.PoolTasks, EventSink.Discard } {
+        let (met, _) = meetings(SystemConfig.standard(2, 1), DEFAULT_CONTEXT, DEFAULT_CONTEXT)?
+        assert met == [true, true]
+    }
+}
+
+test "actors on one worker take turns" {
+    provide { std.tasks.PoolTasks, EventSink.Discard } {
+        let (met, _) = meetings(SystemConfig.standard(1, 1), DEFAULT_CONTEXT, DEFAULT_CONTEXT)?
+        assert met == [false, true]
+    }
+}
+
+test "shutdown passes every pending message to dead_letter" {
+    provide { std.tasks.PoolTasks, EventSink.Discard } {
+        let full = std.sync.Channel.new<bool>(1)
+        defer std.sync.Channel.release(move full)
+        let (filled, report) = System.run(SystemConfig.standard(1, 1), crew) { mut sys =>
+            match try System.spawn(mut sys, worker()) {
+                .Ok(a) => send(a, .Fill { me: a, full: full.sink() }) == .None && (try full.recv()) is .Ok(true),
+                .Err(_) => false,
+            }
+        }?
+        assert filled
+        assert report == ShutdownReport { stopped: 1, dead_letters: 2 }
+    }
+}
+
+test "inline tasks handle the messages in a fixed order" {
+    let log = std.sync.Channel.new<u64>(0)
+    defer std.sync.Channel.release(move log)
+    provide { std.tasks.Tasks.Deterministic, EventSink.Discard } {
+        let (sent, report) = System.run(SystemConfig.standard(1, 1), crew) { mut sys =>
+            match (try System.spawn(mut sys, worker_on(BLOCKING_CONTEXT)), try System.spawn(mut sys, worker())) {
+                (.Ok(a), .Ok(b)) => send_notes(a, b, log),
+                _ => no_answers(),
+            }
+        }?
+        assert sent == [.None, .None, .None, .None, .Some(.Full), .Some(.Full)]
+        assert report == ShutdownReport { stopped: 2, dead_letters: 0 }
+    }
+    assert logged(log) == [1, 3, 10, 30]
+}
+
+test "an actor that stops passes its pending messages to dead_letter and refuses new messages" {
+    let log = std.sync.Channel.new<u64>(0)
+    defer std.sync.Channel.release(move log)
+    provide { std.tasks.Tasks.Deterministic, EventSink.Discard } {
+        let (actor, report) = System.run(SystemConfig.standard(1, 1), crew) { mut sys =>
+            let actor = (try System.spawn(mut sys, worker())).ok()
+            if actor is .Some(a) {
+                let _ = send(a, .Halt)
+                let _ = send(a, .Note { value: 1, log: log.sink() })
+            }
+            actor
+        }?
+        assert report == ShutdownReport { stopped: 0, dead_letters: 0 }
+        let .Some(a) = actor else { return }
+        assert send(a, .Spare) == .Some(.Stopped)
+    }
+    assert logged(log) == []
+}
+
+test "spawn refuses an actor that the roster does not know or knows with other types" {
+    provide { std.tasks.Tasks.Deterministic, EventSink.Discard } {
+        let (unknown, _) = System.run(SystemConfig.standard(1, 1), crew) { mut sys => (try System.spawn(mut sys, other())).err() }?
+        assert unknown == .Some(.UnknownActor)
+        let (foreign, report) = System.run(SystemConfig.standard(1, 1), impostor) { mut sys => (try System.spawn(mut sys, other())).err() }?
+        assert foreign == .Some(.UnknownActor)
+        assert report == ShutdownReport { stopped: 0, dead_letters: 0 }
+    }
+}
+
+test "spawn fails when the process has no free slot, and the shutdown frees the slots" {
+    provide { std.tasks.Tasks.Deterministic, EventSink.Discard } {
+        for _ in 0..2 {
+            let (error, report) = System.run(SystemConfig.standard(1, 1), crew) { mut sys =>
+                let error: Option<SystemError> = .None
+                while error is .None { error = (try System.spawn(mut sys, worker())).err() }
+                error
+            }?
+            assert error == .Some(.TooManyActors)
+            assert report.stopped > 30000
+        }
+    }
+}

@@ -8,8 +8,8 @@ pub enum SystemError {
     InvalidConfig { fault: ConfigFault }
     UnknownContext
     InitFailed { reason: str }
-    WorkerFailed
-    NotImplemented
+    UnknownActor
+    TooManyActors
 }
 
 @derive(Eq, Show)

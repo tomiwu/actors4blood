@@ -1,0 +1,43 @@
+namespace actors4blood
+
+priv fn forks_run_inline() -> bool needs { std.tasks.Tasks } {
+    scope {
+        let probe = fork { std.perf.thread_id() }
+        let done = std.tasks.Task.is_finished(probe)
+        std.tasks.Task.join_ok(move probe) == std.perf.thread_id() && done
+    }
+}
+
+priv fn open_inboxes(count: u64) -> Vec<std.sync.Channel<Order>> {
+    let inboxes = Vec.new_linear<std.sync.Channel<Order>>()
+    for _ in 0..count { inboxes.push_linear(std.sync.Channel.new<Order>(0)) }
+    inboxes
+}
+
+priv fn sinks_of(inboxes: Vec<std.sync.Channel<Order>>) -> Vec<std.sync.Sink<Order>> {
+    let sinks = Vec.new_linear<std.sync.Sink<Order>>()
+    for inbox in inboxes { sinks.push_linear(inbox.sink()) }
+    sinks
+}
+
+priv fn work(inbox: std.sync.Channel<Order>, roster: Roster) -> () {
+    while true {
+        let next = try inbox.recv()
+        let .Ok(order) = next else { return }
+        if inbox.is_closed() { return }
+        let _ = activate(roster, order, .Handle)
+    }
+}
+
+priv fn work_ready(inbox: std.sync.Channel<Order>, roster: Roster) -> u64 {
+    let handled: u64 = 0
+    while inbox.try_recv() is .Ok(order) {
+        let _ = activate(roster, order, .Handle)
+        handled = handled + 1
+    }
+    handled
+}
+
+priv fn run_until_quiet(inboxes: Vec<std.sync.Channel<Order>>, roster: Roster) -> () {
+    while inboxes.fold(0u64, { handled, inbox => handled + work_ready(inbox, roster) }) > 0 { }
+}

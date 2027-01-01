@@ -138,6 +138,13 @@ class ReadmeTest(unittest.TestCase):
         self.assertTrue(c.check_readme(named.replace("`model`", "`consumers`")))
 
 
+class GlossaryTest(unittest.TestCase):
+    def test_a_term_has_one_row(self):
+        row = "| Actor | A unit. |\n"
+        self.assertEqual(c.check_glossary("| Term | Meaning |\n|---|---|\n" + row), [])
+        self.assertTrue(c.check_glossary(row + row))
+
+
 class PinsTest(unittest.TestCase):
     texts = {
         "workspace.blood": 'toolchain: "0.0.30"', "scripts/consumers.sh": 'toolchain: "0.0.30"',

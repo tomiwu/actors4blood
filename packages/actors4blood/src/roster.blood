@@ -1,0 +1,32 @@
+namespace actors4blood
+
+@derive(Copy)
+priv enum Phase { Check, Handle, Close, Drain }
+
+@derive(Copy)
+priv struct Order { role: u64, seat: u64, mail: u64 }
+
+@derive(Copy)
+pub struct Activation { priv order: Order, priv phase: Phase }
+
+@derive(Copy, Eq, Show)
+pub enum Outcome { Done, Stopped { dead_letters: u64 }, NoActor }
+
+priv struct Role { name: str, run: fn(Activation) -> Outcome }
+
+pub struct Roster { priv roles: Vec<Role> }
+
+pub fn Roster.add(mut r: Roster, name: str, run: fn(Activation) -> Outcome) -> () { r.roles.push(Role { name: name.clone(), run }) }
+
+priv fn roster_of(fill: (mut Roster) -> ()) -> Roster {
+    let roster = Roster { roles: [] }
+    fill(mut roster)
+    roster
+}
+
+priv fn role_index(r: Roster, name: str) -> Option<u64> { r.roles.find_index({ role => role.name == name }) }
+
+priv fn activate(r: Roster, order: Order, phase: Phase) -> Outcome {
+    let run = r.roles[order.role].run
+    run(Activation { order, phase })
+}

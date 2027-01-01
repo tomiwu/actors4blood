@@ -8,29 +8,33 @@ priv fn on_dead(move msg: u64) -> () { }
 
 priv fn spec() -> ActorSpec<u64, u64> { ActorSpec.new("probe", on_init, on_handle, on_dead) }
 
-priv fn target() -> Ref<u64> { Ref { id: ActorId { value: 1 } } }
+priv fn on_spec(a: Activation) -> Outcome { a.run(spec()) }
 
-priv fn stopped_system() -> System { System { id: 0 } }
+priv fn cast(mut r: Roster) -> () { r.add("probe", on_spec) }
+
+priv fn spawn_error(move config: SystemConfig, make: () -> ActorSpec<u64, u64>) -> Option<SystemError>
+    needs { std.tasks.Tasks, EventSink } fails { SystemError } {
+    let (error, _) = System.run(move config, cast) { mut sys => (try System.spawn(mut sys, make())).err() }?
+    error
+}
+
+priv fn start_error(move contexts: Vec<ContextSpec>) -> Option<SystemError> needs { std.tasks.Tasks, EventSink } {
+    (try System.run(SystemConfig { contexts }, cast) { mut _sys => () }).err()
+}
+
+priv fn context(name: str, kind: ContextKind, workers: u64) -> ContextSpec { ContextSpec { name: name.clone(), kind, workers } }
+
+priv fn init_fails() -> Result<u64, ActorError> { .Err(ActorError { reason: "no state" }) }
+
+priv fn broken() -> ActorSpec<u64, u64> { ActorSpec { init: init_fails, ..spec() } }
+
+priv fn lost() -> ActorSpec<u64, u64> { ActorSpec { context: "lost", ..spec() } }
+
+priv fn empty() -> ActorSpec<u64, u64> { ActorSpec { capacity: 0, ..spec() } }
+
+priv fn target() -> Ref<u64> { Ref { id: ActorId { value: 1 }, order: Order { role: 0, seat: 0, mail: 0 } } }
 
 priv fn record(seq: u64) -> EventRecord { EventRecord { seq, event: .Handled { actor: ActorId { value: 1 } } } }
-
-priv fn start_is_pending(move config: SystemConfig) -> bool needs { std.tasks.Tasks, EventSink } {
-    match try System.start(move config) {
-        .Err(e) => e == SystemError.NotImplemented,
-        .Ok(sys) => { let System { id } = move sys; false },
-    }
-}
-
-priv fn spawn_is_pending(move spec: ActorSpec<u64, u64>) -> bool needs { EventSink } {
-    let sys = stopped_system()
-    let pending = match try System.spawn(mut sys, move spec) { .Err(e) => e == SystemError.NotImplemented, .Ok(r) => false }
-    let System { id } = move sys
-    pending
-}
-
-priv fn shutdown_is_pending() -> bool needs { std.tasks.Tasks, EventSink } {
-    match try System.shutdown(move stopped_system()) { .Err(e) => e == SystemError.NotImplemented, .Ok(report) => false }
-}
 
 priv fn try_tell_is_pending() -> bool {
     match Ref.try_tell(target(), 7u64) { .Err(r) => r.reason == RejectReason.NotImplemented && r.msg == 7u64, .Ok(_) => false }
@@ -82,26 +86,44 @@ test "contract CTX-1: the standard configuration has one default and one blockin
     assert c.contexts[1] == ContextSpec { name: BLOCKING_CONTEXT.clone(), kind: .Blocking, workers: 2 }
 }
 
-test "contract CTX-2: start refuses an invalid configuration [pending]" {
+test "contract CTX-2: start refuses an invalid configuration" {
     provide { std.tasks.Tasks.Deterministic, EventSink.Discard } {
-        assert start_is_pending(SystemConfig { contexts: [] })
+        let main = context("default", .Default, 1)
+        assert start_error([]) == .Some(.InvalidConfig { fault: .NoDefaultContext })
+        assert start_error([main.clone(), main.clone()]) == .Some(.InvalidConfig { fault: .DuplicateContext })
+        assert start_error([context("default", .Default, 0)]) == .Some(.InvalidConfig { fault: .ZeroWorkers })
+        assert start_error([main.clone(), context("io", .Blocking, MAX_WORKERS)]) == .Some(.InvalidConfig { fault: .TooManyWorkers })
     }
 }
 
-test "contract CTX-3: spawn on an unknown context fails with UnknownContext [pending]" {
-    provide { EventSink.Discard } { assert spawn_is_pending(spec()) }
+test "contract CTX-3: spawn on an unknown context fails with UnknownContext" {
+    provide { std.tasks.Tasks.Deterministic, EventSink.Discard } {
+        assert spawn_error(SystemConfig.standard(1, 1), lost)? == .Some(.UnknownContext)
+    }
 }
 
-test "contract SYS-1: start returns a running system [pending]" {
-    provide { std.tasks.Tasks.Deterministic, EventSink.Discard } { assert start_is_pending(SystemConfig.standard(1, 1)) }
+test "contract SYS-1: run gives the body a running system and returns its result" {
+    provide { std.tasks.Tasks.Deterministic, EventSink.Discard } {
+        let (result, report) = System.run(SystemConfig.standard(1, 1), cast) { mut _sys => 7u64 }?
+        assert result == 7
+        assert report == ShutdownReport { stopped: 0, dead_letters: 0 }
+    }
 }
 
-test "contract SYS-2: spawn runs init once and reports a failed init [pending]" {
-    provide { EventSink.Discard } { assert spawn_is_pending(spec()) }
+test "contract SYS-2: spawn runs init once and reports a failed init" {
+    provide { std.tasks.Tasks.Deterministic, EventSink.Discard } {
+        assert spawn_error(SystemConfig.standard(1, 1), broken)? == .Some(.InitFailed { reason: "no state" })
+        assert spawn_error(SystemConfig.standard(1, 1), spec)? == .None
+    }
 }
 
-test "contract SYS-3: shutdown stops every actor and reports the dead letters [pending]" {
-    provide { std.tasks.Tasks.Deterministic, EventSink.Discard } { assert shutdown_is_pending() }
+test "contract SYS-3: shutdown stops every actor and reports the dead letters" {
+    provide { std.tasks.Tasks.Deterministic, EventSink.Discard } {
+        let (_, report) = System.run(SystemConfig.standard(1, 1), cast) { mut sys =>
+            (try System.spawn(mut sys, spec())).is_ok() && (try System.spawn(mut sys, spec())).is_ok()
+        }?
+        assert report == ShutdownReport { stopped: 2, dead_letters: 0 }
+    }
 }
 
 test "contract SYS-4: a ref of a stopped system rejects with Stopped [pending]" {
@@ -116,15 +138,15 @@ test "contract ACT-1: a new spec uses the default context, capacity 256 and stop
 }
 
 test "contract ACT-2: a handler sees the messages of its mailbox one at a time in order [pending]" {
-    provide { EventSink.Discard } { assert spawn_is_pending(spec()) }
+    assert try_tell_is_pending()
 }
 
 test "contract ACT-3: a handler error goes to supervision [pending]" {
-    provide { EventSink.Discard } { assert spawn_is_pending(spec()) }
+    assert try_tell_is_pending()
 }
 
 test "contract ACT-4: Next.Stop stops the actor with reason Requested [pending]" {
-    provide { EventSink.Discard } { assert spawn_is_pending(spec()) }
+    assert try_tell_is_pending()
 }
 
 test "contract REF-1: a ref keeps its actor id when it is copied" {
@@ -133,16 +155,26 @@ test "contract REF-1: a ref keeps its actor id when it is copied" {
     assert Ref.id(r) == Ref.id(copy)
 }
 
-test "contract REF-2: every spawned actor gets its own id [pending]" {
-    provide { EventSink.Discard } { assert spawn_is_pending(spec()) }
+test "contract REF-2: every spawned actor gets its own id" {
+    provide { std.tasks.Tasks.Deterministic, EventSink.Discard } {
+        let (distinct, _) = System.run(SystemConfig.standard(1, 1), cast) { mut sys =>
+            match (try System.spawn(mut sys, spec()), try System.spawn(mut sys, spec())) {
+                (.Ok(a), .Ok(b)) => Ref.id(a) != Ref.id(b),
+                _ => false,
+            }
+        }?
+        assert distinct
+    }
 }
 
 test "contract MBX-1: the default mailbox capacity is 256" {
     assert DEFAULT_MAILBOX_CAPACITY == 256
 }
 
-test "contract MBX-2: a capacity of zero is refused at spawn [pending]" {
-    provide { EventSink.Discard } { assert spawn_is_pending(spec()) }
+test "contract MBX-2: a capacity of zero is refused at spawn" {
+    provide { std.tasks.Tasks.Deterministic, EventSink.Discard } {
+        assert spawn_error(SystemConfig.standard(1, 1), empty)? == .Some(.InvalidConfig { fault: .ZeroCapacity })
+    }
 }
 
 test "contract MBX-3: messages of one sender arrive in send order [pending]" {
@@ -196,19 +228,19 @@ test "contract SUP-3: escalating decides Escalate for every error" {
 }
 
 test "contract SUP-4: a restart runs init again and keeps the mailbox [pending]" {
-    provide { EventSink.Discard } { assert spawn_is_pending(spec()) }
+    assert try_tell_is_pending()
 }
 
 test "contract SUP-5: more restarts than the limit in the window escalate [pending]" {
-    provide { EventSink.Discard } { assert spawn_is_pending(spec()) }
+    assert try_tell_is_pending()
 }
 
 test "contract SUP-6: escalate stops the actor and emits Escalated [pending]" {
-    provide { EventSink.Discard } { assert spawn_is_pending(spec()) }
+    assert try_tell_is_pending()
 }
 
 test "contract SUP-7: stop dead-letters each pending message once and cancels its reply [pending]" {
-    provide { EventSink.Discard } { assert spawn_is_pending(spec()) }
+    assert try_tell_is_pending()
 }
 
 test "contract SHR-1: with reads the shared value without a copy" {
@@ -251,11 +283,11 @@ test "contract CHK-5: split refuses zero parts and more parts than elements with
 }
 
 test "contract EVT-1: the sequence number of a record increases by one for each event [pending]" {
-    provide { std.tasks.Tasks.Deterministic, EventSink.Discard } { assert start_is_pending(SystemConfig.standard(1, 1)) }
+    assert try_tell_is_pending()
 }
 
 test "contract EVT-2: the events of one actor start with Spawned and end with Stopped [pending]" {
-    provide { EventSink.Discard } { assert spawn_is_pending(spec()) }
+    assert try_tell_is_pending()
 }
 
 test "contract EVT-3: the default sink discards every record" {

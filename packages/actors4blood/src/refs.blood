@@ -1,7 +1,7 @@
 namespace actors4blood
 
 @derive(Copy)
-pub struct Ref<M> { priv id: ActorId }
+pub struct Ref<M> { priv id: ActorId, priv order: Order }
 
 pub linear struct Reply<R> { priv id: u64 }
 

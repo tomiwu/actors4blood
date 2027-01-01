@@ -11,6 +11,7 @@
 | Mailbox | The bounded queue of messages of one actor. Default capacity 256. |
 | Execution context | A named group of worker tasks. The default context runs actors. The blocking context runs slow work. |
 | Worker | A task that runs the actors that are pinned to it. |
+| Roster | The table of roles that a worker can run. A role has a name and a run function. |
 | Supervision | The rules that restart, stop or escalate an actor after a declared error. |
 | Declared error | An error that a function names in `fails`. A trap is not a declared error. |
 | Trap | A runtime fault, such as division by zero. A trap ends the process. |

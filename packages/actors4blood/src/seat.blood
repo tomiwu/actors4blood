@@ -1,0 +1,82 @@
+namespace actors4blood
+
+priv linear struct Seat<S, M> { mailbox: std.sync.Channel<M>, state: S }
+
+priv fn bury<S, M: ?Discard + std.Portable>(move mailbox: std.sync.Channel<M>, spec: ActorSpec<S, M>) -> Outcome {
+    let pending = std.sync.Channel.into_vec(move mailbox)
+    let dead_letters = pending.len()
+    Vec.drain_with(move pending) { move msg => (spec.dead_letter)(move msg) }
+    .Stopped { dead_letters }
+}
+
+priv fn seat_actor<S: std.Portable + std.Storable, M: ?Discard + std.Portable>(
+    move state: S, spec: ActorSpec<S, M>, role: u64, move inbox: std.sync.Sink<Order>,
+) -> Option<Order> {
+    let mailbox = std.sync.Channel.new<M>(spec.capacity)
+    let .Some(mail) = open_mail(move Mail { mailbox: mailbox.sink(), inbox }) else {
+        let _ = bury(move mailbox, spec)
+        return .None
+    }
+    match move std.hot.try_box_new_shared<Seat<S, M>>(move Seat { mailbox, state }) {
+        .Ok(seat) => .Some(Order { role, seat, mail }),
+        .Err(refused) => {
+            let Seat { mailbox, state: _ } = move refused
+            close_mail<M>(mail)
+            let _ = bury(move mailbox, spec)
+            .None
+        },
+    }
+}
+
+priv fn stay<S: std.Portable + std.Storable, M: ?Discard + std.Portable>(move lease: std.hot.BoxLease<Seat<S, M>>, move seat: Seat<S, M>) -> Outcome {
+    std.hot.box_restore(move lease, move seat)
+    .Done
+}
+
+priv fn leave<S: std.Portable + std.Storable, M: ?Discard + std.Portable>(
+    move lease: std.hot.BoxLease<Seat<S, M>>, move mailbox: std.sync.Channel<M>, mail: u64, spec: ActorSpec<S, M>,
+) -> Outcome {
+    close_mail<M>(mail)
+    std.hot.box_retire(move lease)
+    bury(move mailbox, spec)
+}
+
+priv fn handle_next<S: std.Portable + std.Storable, M: ?Discard + std.Portable>(
+    move lease: std.hot.BoxLease<Seat<S, M>>, move seat: Seat<S, M>, mail: u64, spec: ActorSpec<S, M>,
+) -> Outcome {
+    let Seat { mailbox, state } = move seat
+    match move mailbox.try_recv() {
+        .Ok(msg) => match move (spec.handle)(move state, move msg) {
+            .Ok(.Continue { state: next }) => stay(move lease, move Seat { mailbox, state: next }),
+            .Ok(.Stop) | .Err(_) => leave(move lease, move mailbox, mail, spec),
+        },
+        .Err(_) => stay(move lease, move Seat { mailbox, state }),
+    }
+}
+
+priv fn visit<S: std.Portable + std.Storable, M: ?Discard + std.Portable>(
+    a: Activation, move lease: std.hot.BoxLease<Seat<S, M>>, move seat: Seat<S, M>, spec: ActorSpec<S, M>,
+) -> Outcome {
+    match a.phase {
+        .Handle => handle_next(move lease, move seat, a.order.mail, spec),
+        .Drain => {
+            let Seat { mailbox, state } = move seat
+            leave(move lease, move mailbox, a.order.mail, spec)
+        },
+        .Check | .Close => stay(move lease, move seat),
+    }
+}
+
+pub fn Activation.run<S: std.Portable + std.Storable, M: ?Discard + std.Portable>(a: Activation, spec: ActorSpec<S, M>) -> Outcome {
+    if a.phase is .Close {
+        close_mail<M>(a.order.mail)
+        return .Done
+    }
+    match move std.hot.try_box_lease<Seat<S, M>>(a.order.seat, std.hot.box_key<Seat<S, M>>()) {
+        .Claimed(held) => {
+            let (lease, seat) = move held
+            visit(a, move lease, move seat, spec)
+        },
+        .Busy | .Invalid => .NoActor,
+    }
+}

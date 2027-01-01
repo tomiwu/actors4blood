@@ -1,0 +1,23 @@
+namespace actors4blood
+
+priv fn group(name: str, workers: u64) -> ContextSpec { ContextSpec { name: name.clone(), kind: .Default, workers } }
+
+test "pools take consecutive workers" {
+    assert pools_of([group("a", 2), group("b", 3)]) == [
+        Pool { name: "a", first: 0, workers: 2, spawned: 0 },
+        Pool { name: "b", first: 2, workers: 3, spawned: 0 },
+    ]
+}
+
+test "pin gives the workers of a context in turn" {
+    let pools = pools_of([group("a", 2), group("b", 2)])
+    let pinned = [pin(mut pools, "b") for _ in 0..3]
+    assert pinned == [.Some(2), .Some(3), .Some(2)]
+    assert pin(mut pools, "a") == .Some(0)
+    assert pin(mut pools, "c") == .None
+}
+
+test "a worker count above the limit does not overflow the total" {
+    assert config_fault([group("a", std.u64.MAX), group("b", std.u64.MAX)]) == .Some(.TooManyWorkers)
+    assert config_fault([group("a", MAX_WORKERS)]) == .None
+}

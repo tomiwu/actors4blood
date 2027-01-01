@@ -30,6 +30,8 @@ examples/
 
 Design rules:
 
+- `System.run` owns the workers. They stop before it returns.
+- A roster names the actors that each worker can run ([ADR 0004](adr/0004-scoped-system-and-roster.md)).
 - An actor is pinned to one worker. This keeps message order.
 - Actors share a few worker tasks, because a waiting task holds an OS thread.
 - Messages move. There is no copy by default.
