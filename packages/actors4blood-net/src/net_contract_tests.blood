@@ -74,7 +74,7 @@ priv fn feed_all(move d: FrameDecoder, parts: Vec<Vec<u8>>) -> Decoded<u64> {
     let error: Option<NetError> = .None
     for part in parts {
         let got = FrameDecoder.feed<u64, actors4blood.JsonCodec>(mut d, codec(), part)
-        all.append_cloned(got.messages)
+        all.append_copy(got.messages)
         if got.error is .Some(e) { error = .Some(e) }
     }
     Decoded { messages: all, error }
@@ -104,11 +104,19 @@ test "contract NET-3: feed keeps the messages before a bad frame and reports Mal
     assert got.messages == [7] && got.error == .Some(.Malformed { at: 0 })
 }
 
+priv fn filled(n: u64, b: u8) -> Vec<u8> { [b for _ in 0..n] }
+
 test "contract NET-4: a frame above max_len gives FrameTooLarge before the decoder buffers it" {
     let big = feed_all(FrameDecoder.new(.LengthPrefixed { max_len: 2 }), [[0, 0, 0, 3], [1, 2, 3]])
     assert big.messages.is_empty() && big.error == .Some(.FrameTooLarge)
     let long = feed_all(FrameDecoder.new(.Lines { max_len: 2 }), [[49, 50, 51]])
     assert long.messages.is_empty() && long.error == .Some(.FrameTooLarge)
+    let lines = FrameDecoder.new(.Lines { max_len: 2 })
+    let held = FrameDecoder.feed<u64, actors4blood.JsonCodec>(mut lines, codec(), filled(64, 49))
+    assert held.error == .Some(.FrameTooLarge) && lines.pending.len() <= 3
+    let prefixed = FrameDecoder.new(.LengthPrefixed { max_len: 2 })
+    let huge = FrameDecoder.feed<u64, actors4blood.JsonCodec>(mut prefixed, codec(), filled(64, 1))
+    assert huge.error == .Some(.FrameTooLarge) && prefixed.pending.len() <= 6
 }
 
 test "contract NET-5: the standard TCP configuration has 32 connections and 64 queued frames" {

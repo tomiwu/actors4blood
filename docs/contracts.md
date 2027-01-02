@@ -617,7 +617,7 @@ A protobuf codec (`pkg/proto`, `bproto`) is a later `impl Codec<M>` in its own p
 - The tests run now in the CI job `test` with `blood test`, and in `bash scripts/precommit.sh`. No step skips them.
 - A test whose name ends with `[pending]` checks that the stub still returns `NotImplemented`. When a rule has no stub, the test checks that the behavior is still missing. It passes today, and it fails when the implementation is there. The implementation issue of the module then replaces the body with the real check of the rule and removes `[pending]` from the name.
 - A pending test of the testkit calls the testkit API of its rule. The test makes the call in the `body` of `System.run`.
-- A pending test of a v0.2 package calls the stub of its rule. A test of `actors4blood-net` provides the in-memory network `std.sim.SimNet` and never a real socket.
+- A pending test of a v0.2 package calls the stub of its rule. A unit test of `actors4blood-net` uses a fake handler. A loopback test of TCP binds 127.0.0.1 with port 0 (ADR 0016).
 - A test without `[pending]` checks the real behavior now.
 - `scripts/check_contracts.py` runs in the CI job `lint` (through `scripts/check_repo.py`). It fails when a rule of this document has no test, when a test names no rule, when a `pub` item and this document differ, or when the public signatures changed without a new ADR.
 
@@ -805,7 +805,7 @@ pub fn version() -> str
 
 ## 10. Package `packages/actors4blood-net`
 
-Network adapters. Namespace `actors4blood_net`. Version 0.2.0. It depends on the core package. It needs the capability `.Net`, so a user grants `.Net` in `Dep { caps }` (see `scripts/consumers.sh`). A function that opens a socket declares `needs { std.sys.Net, std.tasks.Tasks }`. Blood 0.0.30 `std.sys` has TCP (`listen`, `accept`, `connect`, `send`, `recv`) and UDP (`bind_udp`, `dial_udp`). Tests provide the in-memory network `std.sim.SimNet`. No test opens a real socket.
+Network adapters. Namespace `actors4blood_net`. Version 0.2.0. It depends on the core package. It needs the capability `.Net`, so a user grants `.Net` in `Dep { caps }` (see `scripts/consumers.sh`). A function that opens a socket declares `needs { std.sys.Net, std.tasks.Tasks }`. Blood 0.0.30 `std.sys` has TCP (`listen`, `accept`, `connect`, `send`, `recv`) and UDP (`bind_udp`, `dial_udp`). A unit test uses a fake handler. A loopback test of TCP binds 127.0.0.1 with port 0 (ADR 0016).
 
 Decisions for Blood 0.0.30:
 

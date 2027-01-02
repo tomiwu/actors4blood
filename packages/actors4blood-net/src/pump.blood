@@ -4,9 +4,13 @@ priv const RECV_CHUNK: u64 = 4096
 priv const MAX_CONNECTIONS_LIMIT: u64 = 100
 priv const TELL_WAIT_MS: u64 = 50
 
+@derive(Copy)
 priv struct Counts { report: NetReport, open: u64, next_id: u64 }
 
 priv struct Wire<A, C> { framing: Framing, codec: C, target: actors4blood.Ref<A> }
+
+@derive(Copy)
+priv enum OpenNotice { Send, Skip }
 
 priv fn new_counts() -> Counts { Counts { report: NetReport { frames_in: 0, frames_out: 0, refused: 0 }, open: 0, next_id: 1 } }
 
@@ -14,9 +18,7 @@ priv fn valid(c: TcpConfig) -> bool {
     c.max_connections >= 1 && c.max_connections <= MAX_CONNECTIONS_LIMIT && c.out_capacity >= 1
 }
 
-priv fn tally(counts: std.sync.Mutex<Counts>, change: (mut Counts) -> ()) -> () { counts.with(change) }
-
-priv fn refused(counts: std.sync.Mutex<Counts>) -> () { tally(counts, { c => c.report.refused = c.report.refused + 1 }) }
+priv fn refused(counts: std.sync.Mutex<Counts>) -> () { counts.with({ c => c.report.refused = c.report.refused + 1 }) }
 
 priv fn open_outbox(queue: std.sync.Channel<std.bytes.Bytes>) -> Option<u64> {
     match move std.hot.try_box_new_shared<std.sync.Sink<std.bytes.Bytes>>(queue.sink()) {
@@ -59,10 +61,26 @@ priv fn deliver<A: std.Portable + std.Storable + std.Shareable, M: std.Portable 
     w: Wire<A, C>, wrap: fn(move Inbound<M>) -> A, counts: std.sync.Mutex<Counts>, conn: ConnId, move msgs: Vec<M>,
 ) -> bool needs { std.tasks.Tasks } {
     for msg in move msgs {
-        tally(counts, { c => c.report.frames_in = c.report.frames_in + 1 })
+        counts.with({ c => c.report.frames_in = c.report.frames_in + 1 })
         if !announce(w.target, counts, wrap(.Message { conn, msg })) { return false }
     }
     true
+}
+
+priv fn recv_end(got: Result<u64, std.sys.IoError>) -> Option<CloseReason> needs { std.tasks.Tasks } {
+    match got {
+        .Err(_) => .Some(if std.tasks.scope_cancelled() { .Cancelled } else { .Failed }),
+        .Ok(0) => .Some(.Eof),
+        .Ok(_) => .None,
+    }
+}
+
+priv fn feed_end<A: std.Portable + std.Storable + std.Shareable, M: std.Portable + std.Storable + std.Shareable, C: actors4blood.Codec<M> + std.Shareable>(
+    w: Wire<A, C>, wrap: fn(move Inbound<M>) -> A, counts: std.sync.Mutex<Counts>, conn: ConnId, move decoded: Decoded<M>,
+) -> Option<CloseReason> needs { std.tasks.Tasks } {
+    if !deliver(w, wrap, counts, conn, decoded.messages) { .Some(.Cancelled) }
+    else if decoded.error is .Some(_) { .Some(.Failed) }
+    else { .None }
 }
 
 priv fn read_loop<A: std.Portable + std.Storable + std.Shareable, M: std.Portable + std.Storable + std.Shareable, C: actors4blood.Codec<M> + std.Shareable>(
@@ -72,14 +90,9 @@ priv fn read_loop<A: std.Portable + std.Storable + std.Shareable, M: std.Portabl
     let buf = std.bytes.Bytes.with_capacity(RECV_CHUNK)
     loop {
         buf.clear()
-        match try std.sys.Net.recv_upto(fd, mut buf, RECV_CHUNK) {
-            .Err(_) => break if std.tasks.scope_cancelled() { .Cancelled } else { .Failed },
-            .Ok(0) => break .Eof,
-            .Ok(_) => { },
-        }
+        if recv_end(try std.sys.Net.recv_upto(fd, mut buf, RECV_CHUNK)) is .Some(reason) { break reason }
         let decoded = FrameDecoder.feed<M, C>(mut decoder, w.codec, buf.view_of())
-        if !deliver(w, wrap, counts, conn, decoded.messages) { break .Cancelled }
-        if decoded.error is .Some(_) { break .Failed }
+        if feed_end(w, wrap, counts, conn, move decoded) is .Some(reason) { break reason }
     }
 }
 
@@ -87,7 +100,7 @@ priv fn write_loop(fd: std.os.Fd, queue: std.sync.Channel<std.bytes.Bytes>, coun
     needs { std.sys.Net } {
     while (try queue.recv()) is .Ok(frame) {
         match try std.sys.Net.send(fd, frame.view_of()) {
-            .Ok(_) => tally(counts, { c => c.report.frames_out = c.report.frames_out + 1 }),
+            .Ok(_) => counts.with({ c => c.report.frames_out = c.report.frames_out + 1 }),
             .Err(_) => {
                 std.sync.Channel.close(queue)
                 refused(counts)
@@ -102,13 +115,12 @@ priv fn close_outbox(tap: u64, move queue: std.sync.Channel<std.bytes.Bytes>) ->
 }
 
 priv fn read_pump<A: std.Portable + std.Storable + std.Shareable, M: std.Portable + std.Storable + std.Shareable, C: actors4blood.Codec<M> + std.Shareable>(
-    fd: std.os.Fd, w: Wire<A, C>, wrap: fn(move Inbound<M>) -> A, conn: Connection, queue: std.sync.Channel<std.bytes.Bytes>, opens: bool,
+    fd: std.os.Fd, w: Wire<A, C>, wrap: fn(move Inbound<M>) -> A, conn: Connection, queue: std.sync.Channel<std.bytes.Bytes>, opens: OpenNotice,
     counts: std.sync.Mutex<Counts>,
 ) -> CloseReason needs { std.sys.Net, std.tasks.Tasks } {
-    let reason = if opens && !announce(w.target, counts, wrap(.Opened { conn })) {
-        CloseReason.Cancelled
-    } else {
-        read_loop<A, M, C>(fd, w, wrap, conn.id, counts)
+    let reason = match opens {
+        .Send => if announce(w.target, counts, wrap(.Opened { conn })) { read_loop<A, M, C>(fd, w, wrap, conn.id, counts) } else { .Cancelled },
+        .Skip => read_loop<A, M, C>(fd, w, wrap, conn.id, counts),
     }
     std.sync.Channel.close(queue)
     reason
@@ -126,7 +138,7 @@ priv fn run_connection<A: std.Portable + std.Storable + std.Shareable, M: std.Po
 ) -> () needs { std.sys.Net, std.tasks.Tasks } {
     let reason = scope {
         let writer = fork { write_loop(fd, queue, counts) }
-        let reason = read_pump<A, M, C>(fd, w, wrap, conn, queue, true, counts)
+        let reason = read_pump<A, M, C>(fd, w, wrap, conn, queue, .Send, counts)
         std.tasks.Task.join_ok(move writer)
         reason
     }
@@ -164,7 +176,13 @@ priv fn serve_conn<A: std.Portable + std.Storable + std.Shareable, M: std.Portab
         },
     }
     std.sys.Net.close_quiet(move fd)
-    tally(counts, { c => c.open = c.open - 1 })
+    counts.with({ c => c.open = c.open - 1 })
+}
+
+priv fn drop_admitted(counts: std.sync.Mutex<Counts>, move fd: std.os.Fd) -> () needs { std.sys.Net } {
+    std.sys.Net.close_quiet(move fd)
+    refused(counts)
+    counts.with({ c => c.open = c.open - 1 })
 }
 
 priv fn worker<A: std.Portable + std.Storable + std.Shareable, M: std.Portable + std.Storable + std.Shareable, C: actors4blood.Codec<M> + std.Shareable>(
@@ -180,7 +198,7 @@ priv fn dispatch(
         if admit(counts, limit) {
             match move inbox.send(move fd) {
                 .Ok(_) => { },
-                .Err(.Full { item }) | .Err(.Closed { item }) => std.sys.Net.close_quiet(move item),
+                .Err(.Full { item }) | .Err(.Closed { item }) => drop_admitted(counts, move item),
             }
         } else { std.sys.Net.close_quiet(move fd) }
     }

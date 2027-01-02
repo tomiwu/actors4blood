@@ -41,7 +41,13 @@ pub fn Tcp.serve<A: std.Portable + std.Storable + std.Shareable, M: std.Portable
 ) -> Result<(R, NetReport), NetError> needs { std.sys.Net, std.tasks.Tasks } {
     if !valid(config) { return .Err(.InvalidConfig) }
     let fd = (try std.sys.Net.listen(addr, std.sys.ListenOptions { })).map_err({ move _e => NetError.Io })?
-    let port = (try std.sys.Net.local_port(fd)).ok() ?? 0
+    let port = match try std.sys.Net.local_port(fd) {
+        .Ok(p) => p,
+        .Err(_) => {
+            std.sys.Net.close_quiet(move fd)
+            return .Err(.Io)
+        },
+    }
     let counts = std.sync.Mutex.new(new_counts())
     let wire = Wire { framing: config.framing, codec, target }
     let inbox = std.sync.Channel.new<std.os.Fd>(0)
@@ -72,7 +78,7 @@ pub fn Tcp.connect<A: std.Portable + std.Storable + std.Shareable, M: std.Portab
     let conn = Connection { id: ConnId { value: 0 }, tap, framing: config.framing }
     let result = scope {
         let writer = fork { write_loop(fd, queue, counts) }
-        let reader = fork { read_pump<A, M, C>(fd, wire, wrap, conn, queue, false, counts) }
+        let reader = fork { read_pump<A, M, C>(fd, wire, wrap, conn, queue, .Skip, counts) }
         let result = body(conn)
         Connection.close(conn)
         std.tasks.Task.join_ok(move writer)

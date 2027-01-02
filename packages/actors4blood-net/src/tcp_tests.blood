@@ -70,6 +70,11 @@ priv fn tcp_roster(mut r: actors4blood.Roster) -> () {
     r.add("client", { a => a.run(noter("client", 16)) })
 }
 
+priv fn tight_roster(mut r: actors4blood.Roster) -> () {
+    r.add("server", { a => a.run(noter("server", 1)) })
+    r.add("client", { a => a.run(noter("client", 16)) })
+}
+
 priv struct Pair { server: actors4blood.Ref<Inbound<u64>>, client: actors4blood.Ref<Inbound<u64>>, stape: u64, ctape: u64 }
 
 priv fn spawn_pair(mut sys: actors4blood.System, target: Target, stape: u64, ctape: u64) -> Option<Pair>
@@ -79,11 +84,11 @@ priv fn spawn_pair(mut sys: actors4blood.System, target: Target, stape: u64, cta
     .Some(Pair { server: s, client: c, stape, ctape })
 }
 
-priv fn with_pair(target: Target, check: (Pair) -> bool) -> bool
+priv fn run_pair(roster: (mut actors4blood.Roster) -> (), target: Target, check: (Pair) -> bool) -> bool
     needs { std.tasks.Tasks, std.sys.Net, actors4blood.EventSink } {
     let stape = std.hot.box_new_shared<Vec<Seen>>([])
     let ctape = std.hot.box_new_shared<Vec<Seen>>([])
-    let passed = match try actors4blood.System.run(actors4blood.SystemConfig.standard(2, 1), tcp_roster, { mut sys =>
+    let passed = match try actors4blood.System.run(actors4blood.SystemConfig.standard(2, 1), roster, { mut sys =>
         match spawn_pair(mut sys, target, stape, ctape) {
             .Some(pair) => check(pair),
             .None => false,
@@ -95,6 +100,14 @@ priv fn with_pair(target: Target, check: (Pair) -> bool) -> bool
     std.hot.box_drop<Vec<Seen>>(stape)
     std.hot.box_drop<Vec<Seen>>(ctape)
     passed
+}
+
+priv fn with_pair(target: Target, check: (Pair) -> bool) -> bool
+    needs { std.tasks.Tasks, std.sys.Net, actors4blood.EventSink } {
+    match target {
+        .Greeting => run_pair(tcp_roster, target, check),
+        .Tight => run_pair(tight_roster, target, check),
+    }
 }
 
 priv fn tape_of(tape: u64) -> Vec<Seen> { std.hot.with_box<Vec<Seen>, Vec<Seen>>(tape, { log => log.clone() }) }
@@ -200,7 +213,10 @@ priv fn invalid(pair: Pair, max_connections: u64, out_capacity: u64) -> bool nee
 }
 
 priv fn refuses_invalid(pair: Pair) -> bool needs { std.tasks.Tasks, std.sys.Net } {
-    invalid(pair, 0, 1) && invalid(pair, 101, 1) && invalid(pair, 1, 0)
+    invalid(pair, 0, 1) && invalid(pair, 101, 1) && invalid(pair, 1, 0) &&
+        Tcp.connect<Inbound<u64>, u64, actors4blood.JsonCodec, bool>(
+            at(0), TcpConfig { framing: framing(), max_connections: 1, out_capacity: 0 }, codec(), pair.client, { move m => m }, { _c => true },
+        ) is .Err(.InvalidConfig)
 }
 
 priv fn hears_eof(l: Listener) -> bool needs { std.tasks.Tasks, std.sys.Net } {
@@ -233,7 +249,7 @@ priv fn got(conn: ConnId, n: u64) -> Seen { .Got { conn, n } }
 priv fn keeps_order_under_pressure(pair: Pair) -> bool needs { std.tasks.Tasks, std.sys.Net } {
     let one = ConnId { value: 1 }
     let want: Vec<Seen> = [Seen.Opened { conn: one }]
-    for n in 0..20u64 { want.push(got(one, n)) }
+    want.append_copy([got(one, n) for n in 0..20u64])
     match serve_with(pair, standard(), { l => client_to(pair, l, { c => send_range(c, 0, 20) && wait_until(pair.stape, want) }) is .Ok((true, _)) }) {
         .Ok((done, _)) => done,
         .Err(_) => false,
@@ -298,4 +314,61 @@ test "a frame above max_len closes the connection with Failed" {
 
 test "a peer that closes inside a frame gives Closed with Eof" {
     provide { std.sys.Net.Live, std.tasks.PoolTasks, actors4blood.EventSink.Discard } { assert with_pair(.Greeting, reports_cut_frame) }
+}
+
+priv fn ends_open_connection(pair: Pair) -> bool needs { std.tasks.Tasks, std.sys.Net } {
+    let one = ConnId { value: 1 }
+    let ports = std.sync.Channel.new<u16>(1)
+    let passed = scope {
+        let server = fork {
+            serve_with(pair, standard(), { l =>
+                let _ = ports.try_send(Listener.port(l))
+                wait_until(pair.stape, [.Opened { conn: one }])
+            })
+        }
+        let client = if (try ports.recv()) is .Ok(port) {
+            Tcp.connect<Inbound<u64>, u64, actors4blood.JsonCodec, bool>(
+                at(port), standard(), codec(), pair.client, { move m => m },
+                { _c => wait_until(pair.stape, [.Opened { conn: one }, .Closed { conn: one, reason: .Cancelled }]) },
+            ) is .Ok((true, _))
+        } else { false }
+        let served = std.tasks.Task.join_ok(move server)
+        std.sync.Channel.release(move ports)
+        served is .Ok((true, _)) && client
+    }
+    passed
+}
+
+priv fn closed_after_three(tape: u64, conn: ConnId) -> bool {
+    let seen = tape_of(tape)
+    let head = server_saw_three(conn)
+    seen.len() >= 5 && [seen[0], seen[1], seen[2], seen[3]] == head &&
+        seen[4] is .Closed { conn: id, reason: _ } && id == conn
+}
+
+priv fn wait_closed_after_three(tape: u64, conn: ConnId) -> bool needs { std.tasks.Tasks } {
+    for _ in 0..POLLS {
+        if closed_after_three(tape, conn) { return true }
+        if (try std.tasks.sleep(std.time.millis(POLL_MS))) is .Err(_) { return false }
+    }
+    false
+}
+
+priv fn writes_queued_before_end(pair: Pair) -> bool needs { std.tasks.Tasks, std.sys.Net } {
+    let one = ConnId { value: 1 }
+    match serve_with(pair, standard(), { l =>
+        let sent = client_to(pair, l, { c => send_range(c, 1, 4) }) is .Ok(_)
+        wait_closed_after_three(pair.stape, one) && sent
+    }) {
+        .Ok((done, _)) => done,
+        .Err(_) => false,
+    }
+}
+
+test "the end of serve gives Closed with Cancelled to an open connection" {
+    provide { std.sys.Net.Live, std.tasks.PoolTasks, actors4blood.EventSink.Discard } { assert with_pair(.Greeting, ends_open_connection) }
+}
+
+test "connect writes the queued frames before it ends" {
+    provide { std.sys.Net.Live, std.tasks.PoolTasks, actors4blood.EventSink.Discard } { assert with_pair(.Greeting, writes_queued_before_end) }
 }

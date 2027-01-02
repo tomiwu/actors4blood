@@ -6,6 +6,7 @@ pub struct Decoded<M> { messages: Vec<M>, error: Option<NetError> }
 
 priv const PREFIX_LEN: u64 = 4
 
+@derive(Copy)
 priv enum Cut { Need, Frame { body: u64, len: u64 }, TooLarge }
 
 priv enum Step<M> { More, Got { msg: M, used: u64 }, Stop { error: NetError } }
@@ -58,8 +59,14 @@ pub fn FrameDecoder.new(framing: Framing) -> FrameDecoder {
     FrameDecoder { framing, pending: std.bytes.Bytes.new() }
 }
 
-pub fn FrameDecoder.feed<M, C: actors4blood.Codec<M>>(mut d: FrameDecoder, codec: C, bytes: [u8]) -> Decoded<M> {
-    d.pending.push_bytes(bytes)
+priv fn hold_cap(f: Framing) -> u64 {
+    match f {
+        .LengthPrefixed { max_len } => PREFIX_LEN + max_len,
+        .Lines { max_len } => max_len + 1,
+    }
+}
+
+priv fn drain_pending<M, C: actors4blood.Codec<M>>(mut d: FrameDecoder, codec: C) -> Decoded<M> {
     let messages: Vec<M> = Vec.new()
     let taken: u64 = 0
     let error: Option<NetError> = .None
@@ -75,6 +82,34 @@ pub fn FrameDecoder.feed<M, C: actors4blood.Codec<M>>(mut d: FrameDecoder, codec
     }
     d.pending.consume(taken)
     Decoded { messages, error }
+}
+
+priv fn pull(mut d: FrameDecoder, bytes: [u8], at: u64) -> Option<u64> {
+    if at == bytes.len() { return .None }
+    let room = hold_cap(d.framing).saturating_sub(d.pending.len())
+    if room == 0 { return .None }
+    let n = std.num.min(room, bytes.len() - at)
+    d.pending.push_bytes(bytes[at..at + n])
+    .Some(at + n)
+}
+
+priv fn add_decoded<M>(move all: Vec<M>, move got: Decoded<M>) -> Decoded<M> {
+    all.append_move(got.messages)
+    Decoded { messages: all, error: got.error }
+}
+
+pub fn FrameDecoder.feed<M, C: actors4blood.Codec<M>>(mut d: FrameDecoder, codec: C, bytes: [u8]) -> Decoded<M> {
+    let all: Vec<M> = Vec.new()
+    loop (messages: Vec<M> = move all, offset: u64 = 0) {
+        let joined = add_decoded(move messages, drain_pending<M, C>(mut d, codec))
+        if joined.error is .Some(_) { break joined }
+        match pull(mut d, bytes, offset) {
+            .Some(next) => continue(joined.messages, next),
+            .None => break if offset == bytes.len() { joined } else {
+                Decoded { messages: joined.messages, error: .Some(.FrameTooLarge) }
+            },
+        }
+    }
 }
 
 priv fn max_len(f: Framing) -> u64 {
