@@ -1,0 +1,36 @@
+namespace actors4blood_persistence_sqlite
+
+pub const SCHEMA_VERSION: u64 = 1
+pub const DEFAULT_BUSY_TIMEOUT_MS: u64 = 5000
+
+@derive(Eq, Show)
+pub struct SqliteConfig { path: str, busy_timeout_ms: u64 }
+
+pub fn SqliteConfig.standard(path: str) -> SqliteConfig { SqliteConfig { path: path.clone(), busy_timeout_ms: DEFAULT_BUSY_TIMEOUT_MS } }
+
+pub fn SqliteConfig.check(config: SqliteConfig) -> Result<(), actors4blood_persistence.JournalError> {
+    .Err(.NotImplemented)
+}
+
+pub fn Schema.sql() -> str {
+    r#"PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;
+CREATE TABLE IF NOT EXISTS journal (id TEXT NOT NULL, seq INTEGER NOT NULL, prev BLOB NOT NULL, hash BLOB NOT NULL, payload TEXT NOT NULL, PRIMARY KEY (id, seq)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS snapshot (id TEXT NOT NULL PRIMARY KEY, seq INTEGER NOT NULL, head BLOB NOT NULL, hash BLOB NOT NULL, payload TEXT NOT NULL) WITHOUT ROWID;
+PRAGMA user_version = 1;"#
+}
+
+pub layer JournalStore.Sqlite(config: SqliteConfig): actors4blood_persistence.JournalStore needs { std.sys.Fs } {
+    fn append(records: Vec<actors4blood_persistence.JournalRecord>) -> () fails { actors4blood_persistence.JournalError } {
+        fail actors4blood_persistence.JournalError.NotImplemented
+    }
+    fn read(id: actors4blood_persistence.PersistenceId, from: u64, limit: u64) -> Vec<actors4blood_persistence.JournalRecord>
+        fails { actors4blood_persistence.JournalError } { fail actors4blood_persistence.JournalError.NotImplemented }
+    fn repair(id: actors4blood_persistence.PersistenceId) -> u64 fails { actors4blood_persistence.JournalError } {
+        fail actors4blood_persistence.JournalError.NotImplemented
+    }
+    fn save_snapshot(snapshot: actors4blood_persistence.SnapshotRecord) -> () fails { actors4blood_persistence.JournalError } {
+        fail actors4blood_persistence.JournalError.NotImplemented
+    }
+    fn load_snapshot(id: actors4blood_persistence.PersistenceId) -> Option<actors4blood_persistence.SnapshotRecord>
+        fails { actors4blood_persistence.JournalError } { fail actors4blood_persistence.JournalError.NotImplemented }
+}

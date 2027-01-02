@@ -1,0 +1,25 @@
+namespace actors4blood_persistence
+
+pub service JournalStore {
+    fn append(records: Vec<JournalRecord>) -> () fails { JournalError }
+    fn read(id: PersistenceId, from: u64, limit: u64) -> Vec<JournalRecord> fails { JournalError }
+    fn repair(id: PersistenceId) -> u64 fails { JournalError }
+    fn save_snapshot(snapshot: SnapshotRecord) -> () fails { JournalError }
+    fn load_snapshot(id: PersistenceId) -> Option<SnapshotRecord> fails { JournalError }
+}
+
+pub layer JournalStore.Memory(): JournalStore {
+    fn append(records: Vec<JournalRecord>) -> () fails { JournalError } { fail JournalError.NotImplemented }
+    fn read(id: PersistenceId, from: u64, limit: u64) -> Vec<JournalRecord> fails { JournalError } { fail JournalError.NotImplemented }
+    fn repair(id: PersistenceId) -> u64 fails { JournalError } { fail JournalError.NotImplemented }
+    fn save_snapshot(snapshot: SnapshotRecord) -> () fails { JournalError } { fail JournalError.NotImplemented }
+    fn load_snapshot(id: PersistenceId) -> Option<SnapshotRecord> fails { JournalError } { fail JournalError.NotImplemented }
+}
+
+pub layer JournalStore.File(dir: str): JournalStore needs { std.sys.Fs } {
+    fn append(records: Vec<JournalRecord>) -> () fails { JournalError } { fail JournalError.NotImplemented }
+    fn read(id: PersistenceId, from: u64, limit: u64) -> Vec<JournalRecord> fails { JournalError } { fail JournalError.NotImplemented }
+    fn repair(id: PersistenceId) -> u64 fails { JournalError } { fail JournalError.NotImplemented }
+    fn save_snapshot(snapshot: SnapshotRecord) -> () fails { JournalError } { fail JournalError.NotImplemented }
+    fn load_snapshot(id: PersistenceId) -> Option<SnapshotRecord> fails { JournalError } { fail JournalError.NotImplemented }
+}

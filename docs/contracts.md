@@ -1,6 +1,6 @@
 # Package contracts
 
-Status: v0.1 contracts (issue #17), v0.2 contracts (issue #35) and derive contracts (issue #57). The Blood stubs in `packages/*/src` compile against these signatures. Each implementation issue makes the contract tests of its module pass.
+Status: v0.1 contracts (issue #17), v0.2 contracts (issue #35), derive contracts (issue #57) and v0.3 contracts (issue #42). The Blood stubs in `packages/*/src` compile against these signatures. Each implementation issue makes the contract tests of its module pass.
 
 ## 1. How to read this document
 
@@ -683,7 +683,7 @@ pub fn main() fails { std.sys.IoError }
 
 ## 6. Later packages (v0.2 to v0.4)
 
-Each package depends on `actors4blood` and uses only its public items. The core package does not depend on them. A change of the core API that one of them needs goes through an ADR. The contracts of the v0.2 packages are in sections 9 to 11. The packages of v0.3 and v0.4 get their contracts before their code (PRD decision of 2027-01-01).
+Each package depends on `actors4blood` and uses only its public items. The core package does not depend on them. A change of the core API that one of them needs goes through an ADR. The contracts of the v0.2 packages are in sections 9 to 11. The contracts of the v0.3 packages are in sections 13 and 14. The package of v0.4 gets its contracts before its code (PRD decision of 2027-01-01).
 
 | Package | Version | Purpose | Boundary with the core |
 |---|---|---|---|
@@ -698,11 +698,11 @@ A protobuf codec (`pkg/proto`, `bproto`) is a later `impl Codec<M>` in its own p
 
 ## 7. Contract tests and CI
 
-- Each package has a file `src/*_contract_tests.blood`: `core_contract_tests.blood`, `testkit_contract_tests.blood`, `streams_contract_tests.blood`, `net_contract_tests.blood`, `agents_contract_tests.blood`, `derive_contract_tests.blood` (the derive reference) and `bench_contract_tests.blood`. Each test is named `contract <ID>: <rule>`.
+- Each package has a file `src/*_contract_tests.blood`: `core_contract_tests.blood`, `testkit_contract_tests.blood`, `streams_contract_tests.blood`, `net_contract_tests.blood`, `agents_contract_tests.blood`, `derive_contract_tests.blood` (the derive reference), `persistence_contract_tests.blood`, `sqlite_contract_tests.blood` and `bench_contract_tests.blood`. Each test is named `contract <ID>: <rule>`.
 - The tests run now in the CI job `test` with `blood test`, and in `bash scripts/precommit.sh`. No step skips them.
 - A test whose name ends with `[pending]` checks that the stub still returns `NotImplemented`. When a rule has no stub, the test checks that the behavior is still missing. It passes today, and it fails when the implementation is there. The implementation issue of the module then replaces the body with the real check of the rule and removes `[pending]` from the name.
 - A pending test of the testkit calls the testkit API of its rule. The test makes the call in the `body` of `System.run`.
-- A pending test of a v0.2 package calls the stub of its rule. A unit test of `actors4blood-net` uses a fake handler. A loopback test of TCP or UDP binds 127.0.0.1 with port 0 (ADR 0016, ADR 0017).
+- A pending test of a v0.2 or v0.3 package calls the stub of its rule. A unit test of `actors4blood-net` uses a fake handler. A loopback test of TCP or UDP binds 127.0.0.1 with port 0 (ADR 0016, ADR 0017).
 - A test without `[pending]` checks the real behavior now.
 - `scripts/check_contracts.py` runs in the CI job `lint` (through `scripts/check_repo.py`). It fails when a rule of this document has no test, when a test names no rule, when a `pub` item and this document differ, or when the public signatures changed without a new ADR.
 
@@ -719,6 +719,7 @@ A protobuf codec (`pkg/proto`, `bproto`) is a later `impl Codec<M>` in its own p
 | `bench` | #11 |
 | streams | #36 (STR-4 to STR-7), #37, #38 |
 | net, agents | the v0.2 implementation issues of the epics #13 and #14 |
+| persistence, audit, sqlite | #43 (chain, records and line format: JRN-1 to JRN-10, PER-1), #44 (store service, file store, memory store: PER-2 to PER-5, PER-16), #45 (SQLite: SQL-1 to SQL-7), #46 (writer, recovery, persistent actor: PER-6 to PER-15, PER-17), #47 (audit log: AUD-1 to AUD-7) |
 | derives | #58 (`Actor`), #59 (JSON messages), #60 (`Persistent`), #61 (snapshots, migration), #62 (description). Section 12 maps each rule. |
 
 ## 8. Changes after this issue
@@ -1312,3 +1313,449 @@ Pending tests and the issues that enable them:
 
 No TLA+ model is needed. The derives generate code and add no concurrency.
 
+
+## 13. Package `packages/actors4blood-persistence`
+
+Event sourcing, the hash-chained journal and the audit log (issue #42, PRD decisions Q13, Q14, Q15 and Q17). Namespace `actors4blood_persistence`. Version 0.3.0. The package depends on the core package. It needs the capability `.Fs` for the file store, so a user grants `.Fs` in `Dep { caps }`. The model `specs/Journal.tla` checks the rules of the journal, the ack and the replay. Section 13.9 maps each rule to the model.
+
+Decisions for Blood 0.0.30:
+
+- **A persistent actor is an actor, and the journal writer is a task.** A stored handler `fn` carries no `needs` (ADR 0012), so a handler cannot write a file. `Journal.run` holds `needs { JournalStore, std.tasks.Tasks }`. It starts one writer task for one persistence id, and it runs the body of the program while the writer runs. This is the scoped pattern of ADR 0016. The handler calls `Journal.try_append`. The call puts the payloads in a bounded queue and never waits. The writer stores them and sends the result to the actor as a `Persisted` message. `wrap` turns it into the message type of the actor.
+- **A store is a service.** Blood 0.0.30 does not allow `needs` on a trait method or on a service operation. A service has one layer for each store, and `needs` is on the layer. `JournalStore` is this service. The package has the layers `Memory` and `File`. `actors4blood-persistence-sqlite` has the layer `Sqlite` (section 14). Any other package can write a layer, so a new database needs no change of this package. This is the plugin interface.
+- **Commands and events follow the derive.** `Persistent` (DRV-14 to DRV-18) gives `dispatch` (command to events), `replay` (events to state), `encode_event`, `decode_event`, `snapshot` and `restore`. The payload of a journal record is the text of `encode_event`. A snapshot payload is the text of `snapshot`. The journal never parses a payload. It only reads the number `v`, for the audit (JRN-7).
+- **The codec (Q15).** `Codec<M>` with `JsonCodec` is the first codec. The derive writes the same JSON as `JsonCodec` (COD-1), inside the envelope `{"v":N,...}`. Journal format 1 stores this text. A protobuf payload is a later format with a new `JOURNAL_FORMAT` and a new ADR. The functions `encode` and `decode` in `Hooks` and `Recovery.run` are the functions of the derive, so they do not change.
+- **The first message is `Attach`.** A stored `fn` captures nothing, so the journal handle and the recovered state cannot be in `init`. The program recovers the state, starts `Journal.run`, and sends `Attach` to the actor as the first message. A command before `Attach` gets `NotAttached`.
+- **`std.crypto` in Blood 0.0.30 is pure Blood and not audited.** The package uses `std.crypto.Sha256`, `std.crypto.HmacSha256` and `std.crypto.ct_eq` only through `Chain`. A later backend with `allow_ffi` can replace them behind the same items (JRN-1).
+
+### 13.1 Durable, acknowledged and replayed
+
+These words have one meaning in this document.
+
+- An event is **durable** when `JournalStore.append` for the batch with its record has returned `Ok`. A file store has written the bytes and has flushed them to the disk. A SQLite store has committed with `synchronous = FULL`. No other state is durable. A record in a file cache is not durable.
+- A command is **acknowledged** when the caller has received `Ok(Acked)`. The actor sends it after the events are durable and applied to the state. The order is: decide, store, apply, ack (**PER-9**).
+- **Replay** reads the records of a persistence id in number order, and applies each event to the state with `replay` (DRV-16). A recovery replays every durable event after the snapshot. It does not run a command handler.
+
+What a failure does at each point:
+
+| Failure point | State of the journal | What the caller sees | What replay does |
+|---|---|---|---|
+| Before `append` returns | No record, or a torn record at the end (JRN-5, PER-4). | No ack. | A torn record is dropped. The event is lost. It was never acked. |
+| After `append` returns, before apply | The record is durable. | No ack. | The event is replayed. |
+| After apply, before the ack | The record is durable. | No ack. | The event is replayed. A retry of the command stores a second event. |
+| After the ack | The record is durable. | `Ok(Acked)`. | The event is replayed. An acked event is never lost. |
+| `append` fails with an error | Unknown: the batch is stored or not. | `Failed { error }`. | The actor ends. Recovery reads what is durable. |
+
+- The library gives **at-least-once** delivery of durable events (Q17). Each durable event reaches the state at least once after each recovery. It can reach the state again after the next recovery, because each recovery builds the state again. A reader of the journal, for example the audit log or a later source of streams, sees an event again after its own restart. It uses `seq` to skip an event that it has handled.
+- The library gives **no exactly-once** delivery. A caller that got no ack must assume that the command was stored. A retry can store a second event. The caller makes its commands idempotent, for example with a command id in the event.
+
+### 13.2 Identity, errors and records (`types.blood`, `chain.blood`)
+
+```blood
+pub enum JournalError {
+    Io
+    Closed
+    Overloaded
+    InvalidConfig
+    InvalidId
+    InvalidKey
+    Corrupt { seq: u64 }
+    TooLarge { len: u64, max: u64 }
+    Conflict { expected: u64, found: u64 }
+    UnknownSchema { found: u64, latest: u64 }
+    Record { seq: u64, error: actors4blood.RecordError }
+    NotImplemented
+}
+
+pub struct PersistenceId { }
+
+pub struct Digest { }
+
+pub struct HmacKey { }
+
+pub enum Integrity { Sha256, Hmac { key: HmacKey } }
+
+pub struct JournalRecord { id: PersistenceId, seq: u64, prev: Digest, hash: Digest, payload: str }
+
+pub struct SnapshotRecord { id: PersistenceId, seq: u64, head: Digest, hash: Digest, payload: str }
+
+pub struct Position { last: u64, head: Digest }
+
+pub const JOURNAL_FORMAT: u64 = 1
+
+pub const MAX_ID_LEN: u64 = 128
+
+pub const MIN_KEY_LEN: u64 = 16
+
+pub const MAX_PAYLOAD_LEN: u64 = 1048576
+
+pub fn PersistenceId.new(name: str) -> Result<PersistenceId, JournalError>
+
+pub fn PersistenceId.name(id: PersistenceId) -> str
+
+pub fn Digest.genesis() -> Digest
+
+pub fn Digest.hex(d: Digest) -> str
+
+pub fn Digest.parse(text: str) -> Result<Digest, JournalError>
+
+pub fn HmacKey.new(key: [u8]) -> Result<HmacKey, JournalError>
+
+pub fn Chain.link(
+    integrity: Integrity, id: PersistenceId, seq: u64, prev: Digest, move payload: str,
+) -> Result<JournalRecord, JournalError>
+
+pub fn Chain.check(integrity: Integrity, prev: Digest, record: JournalRecord) -> Result<(), JournalError>
+
+pub fn Chain.verify(
+    integrity: Integrity, start: Position, records: Vec<JournalRecord>,
+) -> Result<Position, JournalError>
+
+pub fn Chain.snapshot(
+    integrity: Integrity, id: PersistenceId, seq: u64, head: Digest, move payload: str,
+) -> Result<SnapshotRecord, JournalError>
+
+pub fn Chain.check_snapshot(integrity: Integrity, snapshot: SnapshotRecord) -> Result<(), JournalError>
+
+pub fn JournalRecord.schema(record: JournalRecord) -> Result<u64, JournalError>
+
+pub fn RecordLine.encode(record: JournalRecord) -> Result<str, JournalError>
+
+pub fn RecordLine.decode(line: str) -> Result<JournalRecord, JournalError>
+```
+
+| Item | Purpose | Preconditions and postconditions | Ownership |
+|---|---|---|---|
+| `JournalError` | Why a journal call fails. `Io`: the store failed. `Closed`: the writer has ended. `Overloaded`: a queue is full. `InvalidConfig`: a setting is out of range. `InvalidId`: a bad persistence id (**PER-1**). `InvalidKey`: an HMAC key that is too short (**JRN-4**). `Corrupt { seq }`: the record with number `seq` fails its check, or its line is bad. `TooLarge`: a payload above `MAX_PAYLOAD_LEN` (**JRN-10**). `Conflict`: the number of the first record is not `expected` (**PER-2**). `UnknownSchema`: the format or the schema of a store is newer than this library. `Record { seq, error }`: the derive refused the payload of record `seq` (DRV-18). | None. | Owns its fields. |
+| `PersistenceId` | The name of one journal, as the persistence id of Akka Persistence. One persistent actor owns one id. | Made only by `PersistenceId.new`. | Clone. |
+| `Digest` | A 32-byte hash. | Made by `Chain`, by `Digest.genesis` or by `Digest.parse`. | Clone. |
+| `HmacKey` | The secret key of an HMAC chain. | Made only by `HmacKey.new`. It has no `Show` and no `Eq`, so it is never printed or compared by accident (**JRN-4**). | Moves. |
+| `Integrity` | The hash function of a chain: SHA-256, or HMAC-SHA-256 with a key. | One value for all records of one journal. A journal that was written with one value does not verify with the other (**JRN-3**). | `Hmac` owns the key. |
+| `JournalRecord` | One stored event. `seq` is the number, from 1. `prev` is the hash of the record before it. `hash` is the hash of this record. `payload` is the text of `encode_event`. | The fields follow **JRN-1** and **JRN-2**. | Owns its fields. |
+| `SnapshotRecord` | One stored snapshot. `seq` is the number of the last event in it. `head` is the hash of that event. `payload` is the text of `snapshot`. | The hash follows **JRN-9**. | Owns its fields. |
+| `Position` | The end of a journal: the last number and its hash. | `Position { last: 0, head: Digest.genesis() }` is an empty journal. | Clone. |
+| `JOURNAL_FORMAT` | The number of the record format, 1. | The line of a record holds it (**JRN-5**). | Constant. |
+| `MAX_ID_LEN`, `MIN_KEY_LEN`, `MAX_PAYLOAD_LEN` | The limits of an id (128), of an HMAC key (16 bytes) and of a payload (1 MiB). | None. | Constants. |
+| `PersistenceId.new` | Checks an id. | **PER-1**. | Borrows the name. |
+| `PersistenceId.name` | Gives the text of the id. | None. | Borrows the id. |
+| `Digest.genesis` | The hash before the first record: 32 zero bytes. | It cannot fail. | Returns a new value. |
+| `Digest.hex`, `Digest.parse` | Write a digest as text and read it. | **JRN-6**. | Borrow. |
+| `HmacKey.new` | Makes a key. | **JRN-4**. | Borrows the bytes. The key keeps its own copy. |
+| `Chain.link` | Makes the record that follows `prev`. | **JRN-1**. Pure. | Moves the payload into the record. |
+| `Chain.check` | Checks one record against the hash before it. | **JRN-3**. Pure. | Borrows. |
+| `Chain.verify` | Checks a run of records from `start`, and gives the new end. | **JRN-2**, **JRN-3**, **JRN-8**. Pure. | Borrows. |
+| `Chain.snapshot`, `Chain.check_snapshot` | Make a snapshot record and check it. | **JRN-9**. Pure. | As `link` and `check`. |
+| `JournalRecord.schema` | Reads the number `v` of the payload. | **JRN-7**. | Borrows. |
+| `RecordLine.encode`, `RecordLine.decode` | The text line of the file store. | **JRN-5**. | Borrow. `decode` gives an owned record. |
+
+Rules of the chain and the records:
+
+- **JRN-1** The hash of a record is `H(input)`. `H` is SHA-256 for `Integrity.Sha256`, and HMAC-SHA-256 with the key for `Integrity.Hmac`. `input` is these bytes in order: the ASCII text `actors4blood.journal.1`; the length of the id as 8 bytes, big-endian, and the bytes of the id; `seq` as 8 bytes, big-endian; the 32 bytes of `prev`; the UTF-8 bytes of `payload`, exactly as stored. `Chain.link` gives a record with this `hash`. A change of one input gives another hash. The payload bytes are never changed, trimmed or normalized, so a migration in memory (DRV-18) never changes a hash.
+- **JRN-2** The first record of a journal has `seq` 1 and `prev` equal to `Digest.genesis()`. Each next record has `seq` one above the record before it, and `prev` equal to that record's `hash`. `Chain.verify` of an empty run gives `start`. Otherwise it gives the last number and the last hash.
+- **JRN-3** `Chain.check` and `Chain.verify` return `Err(Corrupt { seq })` for the first record with a wrong `hash`, a wrong `prev`, a wrong `seq`, or a wrong id. A change of the payload, the id, the number or the order of any record, or a removed record inside the journal, gives `Corrupt` at that number. A chain that was made with `Integrity.Sha256` does not verify with `Integrity.Hmac`, and the other way round. With a key, a person who does not have the key cannot make a record with a valid hash, so the person cannot repair the chain after a change. Without a key, SHA-256 finds a change by accident or by a person who does not rewrite the later records. A person who rewrites all later records makes a valid chain. The hash compare uses `std.crypto.ct_eq`.
+- **JRN-4** `HmacKey.new` gives `Err(InvalidKey)` for a key of less than 16 bytes. A key is never written in a journal, an event, a log or an error text. A journal that was written with a key is checked with the same key.
+- **JRN-5** `RecordLine.encode` gives one line of JSON without a line break: `{"f":1,"id":"acct-1","n":7,"prev":"<hex>","h":"<hex>","p":"<payload as a JSON string>"}`. A line break in the payload is escaped. The file store writes the line and then `\n`. `decode` of a line gives the same record. A line that is not this JSON, or that has a field of the wrong type, gives `Corrupt`. A number `f` above `JOURNAL_FORMAT` gives `UnknownSchema { found, latest }`. Neither function panics.
+- **JRN-6** `Digest.hex` writes 64 lower-case hex digits. `Digest.parse` reads exactly that form, and gives `Err(Corrupt { seq: 0 })` for any other text.
+- **JRN-7** The payload of an event record is the text of `encode_event`, and it holds the schema version as `{"v":N,...}` (DRV-18). `JournalRecord.schema` reads `v` and gives `Err(Record { seq, error: Malformed })` when there is no number `v`. The journal stores a record with an old `v` as it is. Migration happens in memory when the record is read (DRV-18). The hash covers the stored text, so the chain holds after a migration. A snapshot payload has the same `v` (DRV-17).
+- **JRN-8** The chain finds a change, but not the removal of the newest records. A journal with fewer records at the end is a valid chain. A caller that needs to find this keeps the `Position` that `Journal.verify` or `Persisted.Stored` gave, outside the journal, for example in the audit log (**AUD-7**). A later `Position` with a lower `last` shows a removed end.
+- **JRN-9** The hash of a snapshot record is `H(input)` with the input: the ASCII text `actors4blood.snapshot.1`; the id as in **JRN-1**; `seq` as 8 bytes; the 32 bytes of `head`; the bytes of `payload`. `Chain.check_snapshot` gives `Err(Corrupt { seq })` for a wrong hash. With an HMAC key, a person without the key cannot change a snapshot to skip the checks of the journal.
+- **JRN-10** `Chain.link` and `Chain.snapshot` give `Err(TooLarge { len, max })` for a payload above `MAX_PAYLOAD_LEN`. No record is made.
+
+### 13.3 Stores (`store.blood`)
+
+```blood
+pub service JournalStore {
+    fn append(records: Vec<JournalRecord>) -> () fails { JournalError }
+    fn read(id: PersistenceId, from: u64, limit: u64) -> Vec<JournalRecord> fails { JournalError }
+    fn repair(id: PersistenceId) -> u64 fails { JournalError }
+    fn save_snapshot(snapshot: SnapshotRecord) -> () fails { JournalError }
+    fn load_snapshot(id: PersistenceId) -> Option<SnapshotRecord> fails { JournalError }
+}
+
+pub layer JournalStore.Memory(): JournalStore
+
+pub layer JournalStore.File(dir: str): JournalStore needs { std.sys.Fs }
+```
+
+| Item | Purpose | Preconditions and postconditions | Ownership |
+|---|---|---|---|
+| `JournalStore` | The interface of a backend. The store does not check hashes. `Chain` does. The store keeps the records as they are. | One writer for each id at one time (**PER-2**). | The store owns the records after `append`. `read` gives owned copies. |
+| `JournalStore.append` | Stores a batch of records of one id. | **PER-2**. | Borrows the records. |
+| `JournalStore.read` | Reads records. | **PER-3**. | Gives owned records. |
+| `JournalStore.repair` | Drops a torn record at the end of a journal. | **PER-4**. | None. |
+| `JournalStore.save_snapshot`, `load_snapshot` | Stores and reads the snapshot of an id. | **PER-5**. | As `append` and `read`. |
+| `JournalStore.Memory` | A store in memory for tests of other packages. It has the same results as a real store (**PER-2** to **PER-5**). | It needs no handler. | Owns its records. |
+| `JournalStore.File` | A store in the directory `dir`. | **PER-16**. Needs `std.sys.Fs`. | Owns its files. |
+
+- **PER-1** `PersistenceId.new` accepts 1 to `MAX_ID_LEN` characters. Each character is an ASCII letter, a digit, `.`, `-`, `:` or `_`. The first character is not `.`. Any other name gives `Err(InvalidId)`. So an id is a safe file name, and it has no path separator, no `..` and no space.
+- **PER-2** `append(records)` stores all records of the batch, or none. When it returns `Ok`, each record is durable (section 13.1). The records have the same id and consecutive numbers. The first number is one above the last stored number of the id, or 1 for a new id. Any other first number gives `Err(Conflict { expected, found })`, and nothing is stored. A crash during `append` leaves all of the batch, or none of it, after `repair`.
+- **PER-3** `read(id, from, limit)` gives the records of the id with `seq >= from`, in order of `seq`, at most `limit`. An id without records gives an empty list. `read` never gives a torn record. A record in the middle that cannot be read gives `Err(Corrupt { seq })`. `limit` is at least 1.
+- **PER-4** `repair(id)` drops a torn record at the end and gives the number of bytes that it dropped. A torn record is the last line of a file that does not end with `\n`, or that is not a record line (JRN-5). A file that ends with a complete record line is not torn, even when its hash is wrong. `repair` never drops such a line, and `read` or `Chain` then gives `Corrupt`. After `repair` the file ends with a complete line, and a later `append` continues after it. A store that cannot leave a torn record, as SQLite, gives 0.
+- **PER-5** `save_snapshot` replaces the snapshot of the id as a whole. `load_snapshot` gives the last snapshot that was saved, or `None`. A crash while the snapshot is saved leaves the old snapshot, or no snapshot. It never leaves a half snapshot. A snapshot is a cache of the journal. The journal is the truth, and no store deletes events.
+- **PER-16** The file store keeps the journal of the id in `<dir>/<id>.journal`, one record line for each record, and the snapshot in `<dir>/<id>.snapshot`. `append` opens the journal file with `std.sys.OpenHow.Append`, writes all lines of the batch with one write, flushes the data, and closes the file. The first `append` of an id also flushes the directory. The snapshot file is written with `std.sys.Fs.write_durable`, which writes a temporary file, flushes it, and renames it. `PER-1` keeps every path inside `dir`. A second process that writes the same id is not supported.
+
+### 13.4 The journal writer (`journal.blood`)
+
+```blood
+pub const DEFAULT_QUEUE_CAPACITY: u64 = 256
+
+pub const DEFAULT_BATCH_MAX: u64 = 64
+
+pub struct JournalConfig { integrity: Integrity, queue_capacity: u64, batch_max: u64 }
+
+pub struct Journal { }
+
+pub enum Persisted {
+    Stored { first: u64, last: u64, head: Digest }
+    Failed { error: JournalError, payloads: Vec<str> }
+}
+
+pub struct Unstored { payloads: Vec<str>, error: JournalError }
+
+pub struct JournalReport { batches: u64, events: u64, failed: u64, snapshots: u64, snapshots_failed: u64 }
+
+pub fn JournalConfig.standard(move integrity: Integrity) -> JournalConfig
+
+pub fn Journal.run<A: std.Portable + std.Storable + std.Shareable, R: ?Discard>(
+    config: JournalConfig, id: PersistenceId, start: Position, target: actors4blood.Ref<A>, wrap: fn(move Persisted) -> A,
+    body: |Journal| -> R from {},
+) -> Result<(R, JournalReport), JournalError> needs { JournalStore, std.tasks.Tasks }
+
+pub fn Journal.try_append(j: Journal, move payloads: Vec<str>) -> Result<(), Unstored>
+
+pub fn Journal.try_snapshot(j: Journal, seq: u64, move payload: str) -> Result<(), Unstored>
+
+pub fn Journal.verify(integrity: Integrity, id: PersistenceId) -> Result<Position, JournalError> needs { JournalStore }
+```
+
+| Item | Purpose | Preconditions and postconditions | Ownership |
+|---|---|---|---|
+| `JournalConfig` | The settings of a writer. `queue_capacity` is the number of requests in the queue. `batch_max` is the most events in one `append` call. | Both are at least 1. `Journal.run` gives `InvalidConfig` otherwise. | Owns the integrity value. |
+| `DEFAULT_QUEUE_CAPACITY`, `DEFAULT_BATCH_MAX` | The defaults of `JournalConfig.standard`: 256 and 64. | None. | Constants. |
+| `Journal` | The handle that a handler uses to store events. | Valid while the body of `Journal.run` runs. After it, a call gives `Closed`. | Copy. |
+| `Persisted` | The message that the writer sends to the actor for one request. `Stored`: the records `first` to `last` are durable, and `head` is the hash of `last`. `Failed`: the records are not known to be durable. The payloads come back. | Exactly one for each accepted request (**PER-7**). | Moves the payloads. |
+| `Unstored` | A request that the queue did not take, with the reason, and the payloads. | `Overloaded` or `Closed`. | Returns the ownership. |
+| `JournalReport` | The counts at the end of a writer. | None. | Copy. |
+| `JournalConfig.standard` | The configuration with the defaults. | It cannot fail. | Moves the integrity value. |
+| `Journal.run` | Starts the writer of the id `id`, which continues after `start`, and runs `body` with the handle. | **PER-6**, **PER-7**. Post: `Ok((result, report))` after `body` has returned, the writer has stored every queued request, and the task has ended. | Borrows the configuration. `target` is a copy of a ref. |
+| `Journal.try_append` | Puts a batch of event payloads in the queue. Never waits. | **PER-6**. | Moves the payloads. They come back in `Unstored`. |
+| `Journal.try_snapshot` | Puts a snapshot in the queue. Never waits. | **PER-7**, **PER-13**. | Moves the payload. |
+| `Journal.verify` | Reads the whole journal of the id, and checks the chain from the genesis hash. Checks the snapshot too. | **PER-15**. | Borrows. |
+
+- **PER-6** `Journal.try_append` does not wait. It returns `Err(Unstored { payloads, error })` with the same payloads when the queue is full (`Overloaded`), or when the writer has ended (`Closed`). A batch of 0 payloads, or of more than `batch_max` payloads, gives `Err(Unstored)` with `InvalidConfig`. `JournalConfig` with a 0 value gives `InvalidConfig` from `Journal.run`, and starts no task. The call is safe in a handler (coding standard 23).
+- **PER-7** The writer takes the requests in the order of the queue. For one request it makes the records with `Chain.link`, with the numbers from `last + 1`, and calls `JournalStore.append` once. It sends `Persisted.Stored { first, last, head }` only after `append` has returned `Ok`. It sends `Persisted.Failed` when `append` fails, with the payloads of that request. After a failure the writer stores nothing more. It sends `Failed` for each later request, and `Journal.run` ends with `Err`. So a number is never skipped, and a later request never becomes durable before an earlier one. The writer sends one `Persisted` for each accepted request, also at the end of the body. A snapshot request ends with a record for the journal (**PER-13**). The writer sends no message for it, and counts it in the report.
+- **PER-15** `Journal.verify` reads the records with `JournalStore.read`, in batches of `REPLAY_BATCH`, and runs `Chain.verify` from the genesis hash. It gives the `Position` of the end, or the first `Corrupt`. When a snapshot exists, it checks `Chain.check_snapshot`, and that the record `snapshot.seq` has the hash `snapshot.head`. A snapshot that fails gives `Corrupt { seq: snapshot.seq }`.
+
+### 13.5 Recovery (`recovery.blood`)
+
+```blood
+pub const REPLAY_BATCH: u64 = 256
+
+pub struct Recovered<S> {
+    state: S
+    position: Position
+    replayed: u64
+    snapshot: Option<u64>
+    snapshot_skipped: bool
+    repaired: u64
+}
+
+pub fn Recovery.run<S, E>(
+    integrity: Integrity, id: PersistenceId, move init: S,
+    restore: fn(str) -> Result<S, actors4blood.RecordError>,
+    decode: fn(str) -> Result<E, actors4blood.RecordError>,
+    replay: fn(move S, move Vec<E>) -> S,
+) -> Result<Recovered<S>, JournalError> needs { JournalStore }
+```
+
+| Item | Purpose | Preconditions and postconditions | Ownership |
+|---|---|---|---|
+| `REPLAY_BATCH` | The number of records that one `read` and one `replay` call take: 256. | None. | Constant. |
+| `Recovered<S>` | The result of a recovery. `state` is the state. `position` is the end of the journal. `replayed` is the number of events that `replay` applied. `snapshot` is the number of the snapshot that was used. `snapshot_skipped` is true when a snapshot was refused. `repaired` is the number of bytes that `repair` dropped. | `position.last` is the number of the last event in `state`. | Moves the state. |
+| `Recovery.run` | Rebuilds the state of one id. `init` is the state of an actor without events. `restore`, `decode` and `replay` are `Account.restore`, `Account.decode_event` and `Account.replay` of the derive, wrapped with `provide` (DRV-7). | **PER-8**. | Moves `init`. Moves each batch of events into `replay`. |
+
+- **PER-8** `Recovery.run` does these steps in order. (1) `JournalStore.repair` drops a torn record. (2) `load_snapshot`. A snapshot is used only when `Chain.check_snapshot` passes, `restore` accepts it, and the record `seq` of the journal has the hash `head`. Otherwise the recovery ignores it, sets `snapshot_skipped`, and replays from the first event. The journal is the truth, so a bad snapshot never fails a recovery. (3) `read` the records after the snapshot in batches of `REPLAY_BATCH`. Before an event is applied, `Chain.check` passes for its record, and `decode` accepts its payload. (4) `replay` applies each batch in the order of the journal. It never runs a command handler (DRV-16). A record that fails gives `Err(Corrupt { seq })` or `Err(Record { seq, error })`. The recovery then stops, and `replay` has not seen that record or a later one. Events before it are already applied, but the recovery returns no state. The actor does not start on a journal that it cannot trust.
+- The number of the next event is `position.last + 1`, and its `prev` is `position.head`. `Journal.run` starts from this `position`.
+
+### 13.6 The persistent actor (`persisting.blood`)
+
+```blood
+pub const DEFAULT_STASH_CAPACITY: u64 = 64
+
+pub struct PersistentConfig { snapshot_every: u64, stash_capacity: u64 }
+
+pub struct Acked { first: u64, last: u64 }
+
+pub enum CommandFailure<X> { Rejected { error: X }, NotAttached, Overloaded, Failed { error: JournalError } }
+
+pub linear enum PersistentMsg<S, C, X> {
+    Attach { journal: Journal, recovered: Recovered<S>, config: PersistentConfig }
+    Command { cmd: C, ack: actors4blood.Reply<Result<Acked, CommandFailure<X>>> }
+    Stored { outcome: Persisted }
+}
+
+pub struct Hooks<S, C, E, X> {
+    decide: fn(S, move C) -> Result<Vec<E>, X>
+    encode: fn(E) -> str
+    replay: fn(move S, move Vec<E>) -> S
+    snapshot: fn(S) -> str
+}
+
+pub linear struct Persisting<S, C, E, X> { }
+
+pub fn PersistentConfig.standard() -> PersistentConfig
+
+pub fn Persisting.detached<S, C, E, X>() -> Persisting<S, C, E, X>
+
+pub fn Persistence.wrap<S, C, X>(move outcome: Persisted) -> PersistentMsg<S, C, X>
+
+pub fn Persistence.handle<S, C, E, X>(
+    move p: Persisting<S, C, E, X>, hooks: Hooks<S, C, E, X>, move msg: PersistentMsg<S, C, X>,
+) -> Result<actors4blood.Next<Persisting<S, C, E, X>>, actors4blood.ActorError>
+
+pub fn Persistence.dead_letter<S, C, X>(move msg: PersistentMsg<S, C, X>) -> ()
+```
+
+| Item | Purpose | Preconditions and postconditions | Ownership |
+|---|---|---|---|
+| `PersistentConfig` | The settings of one persistent actor. `snapshot_every` is the number of events between two snapshots, and 0 means no snapshot. `stash_capacity` is the number of commands that wait while events are stored. | `stash_capacity` is at least 1. | Copy. |
+| `DEFAULT_STASH_CAPACITY` | The default stash: 64. | None. | Constant. |
+| `Acked` | The answer to a command that succeeded. `first` to `last` are the numbers of its events. A command without events has `first = last + 1`. | The events are durable and applied. | Copy. |
+| `CommandFailure<X>` | Why a command has no `Acked`. `Rejected`: `decide` gave the error `X`. `NotAttached`: no `Attach` yet. `Overloaded`: the stash is full. `Failed`: the store failed. | None. | Moves the error. |
+| `PersistentMsg<S, C, X>` | The message of a persistent actor. `Attach` comes first. `Command` holds the command and its `Reply`. `Stored` holds the answer of the writer. | Linear, because it holds a `Reply`. | Moves. |
+| `Hooks<S, C, E, X>` | The functions of the derive. `decide` is `Account.dispatch` (DRV-14, DRV-15), `encode` is `Account.encode_event`, `replay` is `Account.replay` and `snapshot` is `Account.snapshot`. The user wraps each one that has `needs` with `provide` (DRV-7). | A stored `fn` has no `needs`. | Copy of function values. |
+| `Persisting<S, C, E, X>` | The state of the actor: the recovered state, the position, the command that waits for its events, and the stash. | Starts detached. | Linear. It moves through `handle`. |
+| `PersistentConfig.standard` | No snapshot, and the default stash. | It cannot fail. | Returns a new value. |
+| `Persisting.detached` | The first state of the actor, before `Attach`. It is the `init` of the spec. | Cannot fail. | Returns a new value. |
+| `Persistence.wrap` | Turns `Persisted` into `PersistentMsg.Stored`. It is the `wrap` argument of `Journal.run`. | Captures nothing. | Moves the message. |
+| `Persistence.handle` | The handler of the actor. The user wraps it in a stored `fn` that holds the `Hooks`. | **PER-9** to **PER-13**. | Moves the state and the message. |
+| `Persistence.dead_letter` | The `dead_letter` function of the spec. | **PER-17**. | Moves the message. |
+
+- **PER-9** `handle` keeps the order: decide, store, apply, ack. (1) For a `Command`, `decide(state, cmd)` gives events. (2) `encode` writes each event, and `Journal.try_append` queues the texts. The actor keeps the events and the `Reply`, and it takes no command until `Stored` arrives. (3) On `Stored { first, last, head }` the actor applies the events with `replay`, and updates its position. (4) It sends `Ok(Acked { first, last })` with `Reply.send`. So an ack means that the events are durable and applied. A crash between two steps has the effects of section 13.1. The model `specs/Journal.tla` checks the order and the recovery.
+- **PER-10** The first message is `Attach`. It gives the journal handle, the `Recovered` value and the configuration. A `Command` before `Attach` gets `Err(NotAttached)`. While events wait for `Stored`, a `Command` goes to a stash of at most `stash_capacity` commands, in arrival order. A command above that gets `Err(Overloaded)`. After each `Stored` the actor handles the stash in order. No command is dropped and no `Reply` is left open.
+- **PER-11** When `decide` gives `Err(error)`, the actor answers `Err(Rejected { error })`. It writes nothing, and the state does not change (DRV-15). When `decide` gives no events, the actor answers `Ok(Acked { first: last + 1, last })` without a write.
+- **PER-12** When the writer sends `Persisted.Failed { error, payloads }`, the actor answers the waiting command with `Err(Failed { error })`. It answers each stashed command with `Err(Failed { error })` too. The state does not change, because the events were not applied. The handler returns `Err(ActorError)` with the reason `journal`, and supervision decides (ACT-3). A restart gives a detached actor. The program recovers again and sends a new `Attach`. The state of the store after a failure is unknown, so the actor never goes on with the old writer.
+- **PER-13** After an ack, when `snapshot_every` is above 0 and the actor has applied `snapshot_every` or more events since the last snapshot, the actor calls `Journal.try_snapshot(journal, last, snapshot(state))`. The call does not wait. A snapshot that the queue refuses, or that the store fails to save, never fails a command. The report counts it (`snapshots_failed`). The next ack tries again.
+- **PER-17** `Persistence.dead_letter` ends each `Reply` in the message with `Reply.cancel`, so `ask` fails with `Abandoned` (RPL-4). It never sends a value.
+- The contract of `PersistentConfig.standard` and `JournalConfig.standard` is **PER-14**: no snapshot, stash 64, queue 256, batch 64.
+
+### 13.7 Audit log (`audit.blood`)
+
+```blood
+pub const AUDIT_ID: str = "audit"
+
+pub const AUDIT_FORMAT: u64 = 1
+
+pub enum AuditFact {
+    Core { record: actors4blood.EventRecord }
+    Stored { id: PersistenceId, first: u64, last: u64, head: Digest }
+    Recovered { id: PersistenceId, replayed: u64, snapshot: Option<u64>, head: Digest }
+    Repaired { id: PersistenceId, dropped: u64 }
+    SnapshotSkipped { id: PersistenceId, seq: u64 }
+    Corrupt { id: PersistenceId, seq: u64 }
+    Gap { dropped: u64 }
+}
+
+pub struct AuditEntry { seq: u64, fact: AuditFact }
+
+pub struct AuditReport { entries: u64, gaps: u64, dropped: u64 }
+
+pub struct Audit { }
+
+pub layer EventSink.Audit: actors4blood.EventSink
+
+pub fn AuditEntry.encode(entry: AuditEntry) -> Result<str, JournalError>
+
+pub fn AuditEntry.decode(text: str) -> Result<AuditEntry, JournalError>
+
+pub fn Audit.run<R: ?Discard>(
+    config: JournalConfig, start: Position, body: |Audit| -> R from {},
+) -> Result<(R, AuditReport), JournalError> needs { JournalStore, std.tasks.Tasks }
+
+pub fn Audit.record(a: Audit, move fact: AuditFact) -> Result<(), JournalError>
+```
+
+| Item | Purpose | Preconditions and postconditions | Ownership |
+|---|---|---|---|
+| `AUDIT_ID`, `AUDIT_FORMAT` | The persistence id of the audit log, and the version of its entries. | The id is a valid `PersistenceId` (**PER-1**). | Constants. |
+| `AuditFact` | One fact for the audit and the later visualization app (Q13). `Core`: an event of the core (EVT-1). `Stored`, `Recovered`, `Repaired`, `SnapshotSkipped` and `Corrupt`: facts of a persistent actor. `Gap`: `dropped` facts did not fit in the queue. | Names, ids, numbers and hashes only (**AUD-2**). | Owns its fields. |
+| `AuditEntry` | A fact with its number in the audit log. | **AUD-4**. | Owns its fields. |
+| `AuditReport` | The counts at the end of `Audit.run`. `entries`: the entries that were stored. `gaps`: the `Gap` entries. `dropped`: the facts that the queue refused. | None. | Copy. |
+| `Audit` | The handle that puts facts in the audit queue. | Valid while the body of `Audit.run` runs. | Copy. |
+| `EventSink.Audit` | An `EventSink` layer. It turns each core `EventRecord` into `AuditFact.Core`, and puts it in the queue of the running `Audit.run`. | **AUD-3**. | `record` borrows the record. |
+| `AuditEntry.encode`, `AuditEntry.decode` | The payload text of an entry. | **AUD-1**, **AUD-2**, **AUD-6**. | Borrow. |
+| `Audit.run` | Starts the writer of the audit log, which continues after `start`, and runs the body. | **AUD-5**. | As `Journal.run`. |
+| `Audit.record` | Puts a fact in the queue. Never waits. | **AUD-3**. | Moves the fact. |
+
+- **AUD-1** The audit log is a journal with the persistence id `audit`. It has the same records, the same hash chain (JRN-1 to JRN-3) and the same stores as the journal of an actor. `Audit.run` takes the `JournalStore` of its caller, so a program can keep the audit log in another store than the events. Its `Integrity` can be another value than the journal of the actors.
+- **AUD-2** An entry holds names, ids, numbers, counts and hashes. It never holds the payload of a message or of an event, a snapshot, a key or a reply (EVT-3, DRV-19). `Stored` holds the numbers and the head hash of the events, and not the events.
+- **AUD-3** `EventSink.record` and `Audit.record` never wait and never fail. When the queue is full, they count the fact in `dropped`. The writer then stores an entry `Gap { dropped }` before the next fact. No fact is lost without a count (Q17). `Audit.record` returns `Err(Closed)` after the end of `Audit.run`.
+- **AUD-4** The writer numbers the entries 1, 2, 3 from `start.last + 1`, in the order in which the facts reached the queue. The core events of one system keep the order of their `seq` (EVT-1). A `Stored` fact of an actor comes after the `Persisted` message that the writer of the actor sent for it.
+- **AUD-5** `Audit.run` returns after the body has returned and the writer has stored all queued entries. At most one `Audit.run` runs in one process. A second call gives `Err(Conflict { expected: 0, found: 1 })` and starts no task. The result has `entries`, `gaps` and `dropped`.
+- **AUD-6** The text of an entry is `{"v":1,"n":<seq>,"fact":...}`. `decode` reads it. A number `v` above `AUDIT_FORMAT` gives `Err(UnknownSchema { found, latest })`. Invalid text gives `Err(Corrupt { seq: 0 })`. `decode(encode(e))` equals `e`.
+- **AUD-7** A person checks the audit log with `Journal.verify(integrity, audit_id)`, and can keep the `Position` of the end outside the log (JRN-8). The later visualization and audit app reads the records with `JournalStore.read`. It decodes each payload with `AuditEntry.decode`.
+
+### 13.8 Version (`version.blood`)
+
+```blood
+pub fn version() -> str
+```
+
+Gives the release of the package, `0.3.0`. The CI job `consumers` calls it from an external project. It does not fail.
+
+### 13.9 What the model checks
+
+The model `specs/Journal.tla` has one persistent actor and one journal. The steps of a command are `Write`, `Sync`, `Apply` and `Ack`. A crash loses the state and the file cache, and it can leave a torn record or a record that was written but not synced. `Recover` drops a torn record and loads the snapshot. `Replay` checks and applies the next record. `Tamper` changes or removes a record inside the journal. A hash is a tuple, so it stands for a perfect hash.
+
+| Model property | Rule |
+|---|---|
+| `NoAckedLost`, `AckedSurviveRecovery`: an acked event is in the journal, and in the state after a recovery. | PER-2, PER-9 |
+| `CaughtUp`, `AppliedIsPrefix`, `AppendOnly`: replay gives the events in journal order, and a durable record never changes. | PER-8, JRN-2 |
+| `AtLeastOnce`: a durable event reaches the state at least once after each recovery. A crash sets the delivery count to 0. | PER-9 |
+| `SnapshotIsDurablePrefix`: a snapshot holds only durable events. | PER-13, PER-5 |
+| `TornOnlyAfterCrash`, `NoFalseAlarm`: recovery drops a torn record, and it does not stop on a journal that nobody changed. | PER-4, PER-8 |
+| `ChangeBreaksChain`, `IntactKeepsChain`, `ChangedNeverReplayed`: a change breaks the chain, and a changed record is never replayed. | JRN-1, JRN-3 |
+
+The model does not cover the removal of the newest records (**JRN-8**), a forger who knows the key, or two writers for one id.
+
+## 14. Package `packages/actors4blood-persistence-sqlite`
+
+A SQLite store for the journal (issue #42). Namespace `actors4blood_persistence_sqlite`. Version 0.3.0. It depends on the core package and on `actors4blood-persistence`. It implements the service `JournalStore` of section 13.3 as the layer `JournalStore.Sqlite`, and it changes no item of section 13.
+
+The stub has no dependency on `pkg/bsqlite`. Blood 0.0.30 has `pkg/bsqlite` in the tag `v0.0.30` of `https://github.com/anomalyco/blood`, a SQLite 3 engine in pure Blood. A test project depended on it with `Dep { name: "bsqlite", source: .Git { url: "https://github.com/anomalyco/blood", tag: "v0.0.30", path: "pkg/bsqlite" } }`, and `blood check` passed. The implementation issue #45 adds this dependency, and `pkg/sql/sqlite` if it is useful. It needs no FFI (coding standard 15).
+
+```blood
+pub const SCHEMA_VERSION: u64 = 1
+
+pub const DEFAULT_BUSY_TIMEOUT_MS: u64 = 5000
+
+pub struct SqliteConfig { path: str, busy_timeout_ms: u64 }
+
+pub fn SqliteConfig.standard(path: str) -> SqliteConfig
+
+pub fn SqliteConfig.check(config: SqliteConfig) -> Result<(), actors4blood_persistence.JournalError>
+
+pub fn Schema.sql() -> str
+
+pub layer JournalStore.Sqlite(config: SqliteConfig): actors4blood_persistence.JournalStore needs { std.sys.Fs }
+
+pub fn version() -> str
+```
+
+| Item | Purpose | Preconditions and postconditions | Ownership |
+|---|---|---|---|
+| `SCHEMA_VERSION` | The `user_version` of the database, 1. | **SQL-1**. | Constant. |
+| `DEFAULT_BUSY_TIMEOUT_MS` | The default wait for a database lock: 5000 ms. | None. | Constant. |
+| `SqliteConfig` | The path of the database file, and the wait for a lock. | **SQL-6**. | Owns the path. |
+| `SqliteConfig.standard` | The configuration with the default wait. | It cannot fail. | Borrows the path. |
+| `SqliteConfig.check` | Checks a configuration. | **SQL-6**. | Borrows. |
+| `Schema.sql` | The SQL text that makes the tables. | **SQL-1**. Pure. | Returns a new value. |
+| `JournalStore.Sqlite` | The store layer for one database file. | **SQL-2** to **SQL-5**. Needs `std.sys.Fs`. | Owns the connection. |
+| `version` | The release of the package, `0.3.0`. | None. | None. |
+
+- **SQL-1** `Schema.sql` makes the table `journal(id, seq, prev, hash, payload)` with the key `(id, seq)`, and the table `snapshot(id, seq, head, hash, payload)` with the key `id`. It sets `PRAGMA journal_mode = WAL`, `PRAGMA synchronous = FULL` and `PRAGMA user_version = 1`. The text uses `IF NOT EXISTS`, so it can run again.
+- **SQL-2** `append` writes the whole batch in one transaction. It is durable when the commit returns, because `synchronous` is `FULL` (section 13.1). The store offers no mode with a weaker setting, because such a commit can be lost after a power failure.
+- **SQL-3** A record whose `(id, seq)` exists, or whose `seq` is not one above the last stored number, gives `Err(Conflict { expected, found })`. The transaction is rolled back, and it stores nothing (PER-2).
+- **SQL-4** `read` gives the rows in the order of `seq`. `repair` gives 0, because a transaction leaves no torn record (PER-4).
+- **SQL-5** `save_snapshot` replaces the row of the id in one transaction. A crash leaves the old row (PER-5).
+- **SQL-6** `SqliteConfig.check` gives `Err(InvalidConfig)` for an empty path, and for a `busy_timeout_ms` of 0. The layer waits at most `busy_timeout_ms` for a lock, and then gives `Err(Io)`. A database with a `user_version` above `SCHEMA_VERSION` gives `Err(UnknownSchema { found, latest })`. One process writes one database file. A second writer is not supported.
+- **SQL-7** The layer passes the same store tests as `JournalStore.Memory` and `JournalStore.File` (PER-2 to PER-5). The implementation issue #45 runs one shared test suite on all three layers.

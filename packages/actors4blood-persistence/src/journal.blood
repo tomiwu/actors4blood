@@ -1,0 +1,41 @@
+namespace actors4blood_persistence
+
+pub const DEFAULT_QUEUE_CAPACITY: u64 = 256
+pub const DEFAULT_BATCH_MAX: u64 = 64
+
+pub struct JournalConfig { integrity: Integrity, queue_capacity: u64, batch_max: u64 }
+
+@derive(Copy)
+pub struct Journal { priv tap: u64 }
+
+pub enum Persisted {
+    Stored { first: u64, last: u64, head: Digest }
+    Failed { error: JournalError, payloads: Vec<str> }
+}
+
+@derive(Eq, Show)
+pub struct Unstored { payloads: Vec<str>, error: JournalError }
+
+@derive(Eq, Show)
+pub struct JournalReport { batches: u64, events: u64, failed: u64, snapshots: u64, snapshots_failed: u64 }
+
+pub fn JournalConfig.standard(move integrity: Integrity) -> JournalConfig {
+    JournalConfig { integrity, queue_capacity: DEFAULT_QUEUE_CAPACITY, batch_max: DEFAULT_BATCH_MAX }
+}
+
+pub fn Journal.run<A: std.Portable + std.Storable + std.Shareable, R: ?Discard>(
+    config: JournalConfig, id: PersistenceId, start: Position, target: actors4blood.Ref<A>, wrap: fn(move Persisted) -> A,
+    body: |Journal| -> R from {},
+) -> Result<(R, JournalReport), JournalError> needs { JournalStore, std.tasks.Tasks } { .Err(.NotImplemented) }
+
+pub fn Journal.try_append(j: Journal, move payloads: Vec<str>) -> Result<(), Unstored> {
+    .Err(Unstored { payloads, error: .NotImplemented })
+}
+
+pub fn Journal.try_snapshot(j: Journal, seq: u64, move payload: str) -> Result<(), Unstored> {
+    .Err(Unstored { payloads: [payload], error: .NotImplemented })
+}
+
+pub fn Journal.verify(integrity: Integrity, id: PersistenceId) -> Result<Position, JournalError> needs { JournalStore } {
+    .Err(.NotImplemented)
+}

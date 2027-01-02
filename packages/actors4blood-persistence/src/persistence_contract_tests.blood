@@ -1,0 +1,306 @@
+namespace actors4blood_persistence
+
+priv fn id() -> PersistenceId { PersistenceId { name: "acct-1" } }
+
+priv fn key() -> HmacKey { HmacKey { bytes: [7 for _ in 0..32] } }
+
+priv fn record(seq: u64) -> JournalRecord {
+    JournalRecord { id: id(), seq, prev: Digest.genesis(), hash: Digest.genesis(), payload: "{\"v\":1}" }
+}
+
+priv fn start() -> Position { Position { last: 0, head: Digest.genesis() } }
+
+priv fn replay_sum(move total: u64, move events: Vec<u64>) -> u64 { total + events.len() }
+
+priv fn restore_number(text: str) -> Result<u64, actors4blood.RecordError> { .Err(.Malformed { at: 0 }) }
+
+priv fn decode_number(text: str) -> Result<u64, actors4blood.RecordError> { .Err(.Malformed { at: 0 }) }
+
+priv fn hooks() -> Hooks<u64, u64, u64, u64> {
+    Hooks { decide: decide_none, encode: encode_number, replay: replay_sum, snapshot: snapshot_number }
+}
+
+priv fn decide_none(state: u64, move cmd: u64) -> Result<Vec<u64>, u64> { .Ok([]) }
+
+priv fn encode_number(event: u64) -> str { "${event}" }
+
+priv fn snapshot_number(state: u64) -> str { "${state}" }
+
+priv fn stub_error(move r: Result<actors4blood.Next<Persisting<u64, u64, u64, u64>>, actors4blood.ActorError>) -> bool {
+    match move r {
+        .Err(e) => e.reason == "NotImplemented",
+        .Ok(.Continue { state }) => {
+            let Persisting { phase: _ } = move state
+            false
+        },
+        .Ok(.Stop) => false,
+    }
+}
+
+priv fn is_stored(move msg: PersistentMsg<u64, u64, u64>) -> bool {
+    match move msg {
+        .Stored { outcome: _ } => true,
+        .Attach { journal: _, recovered: _, config: _ } => false,
+        .Command { cmd: _, ack } => {
+            actors4blood.Reply.cancel(move ack)
+            false
+        },
+    }
+}
+
+priv fn handled(move error: JournalError) -> bool {
+    let p = Persisting.detached<u64, u64, u64, u64>()
+    stub_error(Persistence.handle(move p, hooks(), Persistence.wrap<u64, u64, u64>(.Failed { error, payloads: [] })))
+}
+
+priv fn persist_init() -> Result<u64, actors4blood.ActorError> { .Ok(0) }
+
+priv fn bury_persist(move s: u64, move msg: PersistentMsg<u64, u64, u64>) -> Result<actors4blood.Next<u64>, actors4blood.ActorError> {
+    Persistence.dead_letter(move msg)
+    .Ok(.Continue { state: s })
+}
+
+priv fn persist_spec() -> actors4blood.ActorSpec<u64, PersistentMsg<u64, u64, u64>> {
+    actors4blood.ActorSpec.new("persist", persist_init, bury_persist, Persistence.dead_letter<u64, u64, u64>)
+}
+
+priv fn run_persist(a: actors4blood.Activation) -> actors4blood.Outcome { a.run(persist_spec()) }
+
+priv fn persists(mut r: actors4blood.Roster) -> () { r.add("persist", run_persist) }
+
+priv fn ask_command(r: actors4blood.Ref<PersistentMsg<u64, u64, u64>>) -> Option<actors4blood.AskError> needs { std.tasks.Tasks } {
+    match move actors4blood.Ref.ask<PersistentMsg<u64, u64, u64>, Result<Acked, CommandFailure<u64>>>(
+        r, { move ack => .Command { cmd: 1, ack } }, 5000,
+    ) {
+        .Ok(_) => .None,
+        .Err(.NotSent { msg, reason: _ }) => {
+            Persistence.dead_letter(move msg)
+            .None
+        },
+        .Err(.Unanswered { error }) => .Some(error),
+    }
+}
+
+priv fn abandoned_command() -> Option<actors4blood.AskError> needs { std.tasks.Tasks, actors4blood.EventSink } {
+    let run = try actors4blood.System.run(actors4blood.SystemConfig.standard(1, 1), persists) { mut sys =>
+        match try actors4blood.System.spawn(mut sys, persist_spec()) {
+            .Ok(r) => ask_command(r),
+            .Err(_) => Option.None,
+        }
+    }
+    match run {
+        .Ok((found, _)) => found,
+        .Err(_) => .None,
+    }
+}
+
+test "contract JRN-1: a record hash is SHA-256 or HMAC-SHA-256 of the id, the number, the previous hash and the payload [pending]" {
+    assert Chain.link(.Sha256, id(), 1, Digest.genesis(), "{\"v\":1}") is .Err(.NotImplemented)
+    assert Chain.link(.Hmac { key: key() }, id(), 1, Digest.genesis(), "{\"v\":1}") is .Err(.NotImplemented)
+}
+
+test "contract JRN-2: the first record has number 1 and the genesis hash, and verify gives the head [pending]" {
+    assert Digest.genesis() == Digest { bytes: [0 for _ in 0..32] }
+    assert JOURNAL_FORMAT == 1
+    assert Chain.verify(.Sha256, start(), []) is .Err(.NotImplemented)
+}
+
+test "contract JRN-3: a change of one record, or of the order, breaks the chain at that number [pending]" {
+    assert Chain.check(.Sha256, Digest.genesis(), record(1)) is .Err(.NotImplemented)
+    assert Chain.verify(.Sha256, start(), [record(1), record(2)]) is .Err(.NotImplemented)
+}
+
+test "contract JRN-4: an HMAC key has at least 16 bytes, and a chain with a key does not verify without the key [pending]" {
+    assert MIN_KEY_LEN == 16
+    assert HmacKey.new([1, 2, 3]) is .Err(.NotImplemented)
+    assert Chain.check(.Hmac { key: key() }, Digest.genesis(), record(1)) is .Err(.NotImplemented)
+}
+
+test "contract JRN-5: a record line is one JSON object with format 1, and decode gives the same record [pending]" {
+    assert RecordLine.encode(record(1)) is .Err(.NotImplemented)
+    assert RecordLine.decode("") is .Err(.NotImplemented)
+}
+
+test "contract JRN-6: a digest is written as 64 lower case hex digits [pending]" {
+    assert Digest.hex(Digest.genesis()) == "0000000000000000000000000000000000000000000000000000000000000000"
+    assert Digest.parse("00") is .Err(.NotImplemented)
+}
+
+test "contract JRN-7: the payload carries the schema version v, and the hash covers the stored text [pending]" {
+    assert JournalRecord.schema(record(1)) is .Err(.NotImplemented)
+}
+
+test "contract JRN-8: the chain cannot see that the newest records are gone, so the caller keeps the head [pending]" {
+    assert Chain.verify(.Sha256, start(), [record(1)]) is .Err(.NotImplemented)
+}
+
+test "contract JRN-9: a snapshot hash covers the id, the number, the head hash and the payload [pending]" {
+    assert Chain.snapshot(.Sha256, id(), 1, Digest.genesis(), "{\"v\":1}") is .Err(.NotImplemented)
+    let snap = SnapshotRecord { id: id(), seq: 1, head: Digest.genesis(), hash: Digest.genesis(), payload: "{\"v\":1}" }
+    assert Chain.check_snapshot(.Sha256, snap) is .Err(.NotImplemented)
+}
+
+test "contract JRN-10: a payload above 1 MiB is refused with TooLarge [pending]" {
+    assert MAX_PAYLOAD_LEN == 1048576
+    assert Chain.link(.Sha256, id(), 1, Digest.genesis(), "x") is .Err(.NotImplemented)
+}
+
+test "contract PER-1: a persistence id is 1 to 128 characters of letters, digits, dot, dash, colon and underscore, and does not start with a dot" {
+    assert MAX_ID_LEN == 128
+    assert PersistenceId.new("acct-1") == .Ok(id())
+    assert PersistenceId.new("A_b:c.d-9") is .Ok(_)
+    assert PersistenceId.new("") == .Err(.InvalidId)
+    assert PersistenceId.new(".hidden") == .Err(.InvalidId)
+    assert PersistenceId.new("a/b") == .Err(.InvalidId)
+    assert PersistenceId.new("a b") == .Err(.InvalidId)
+    assert PersistenceId.new("..") == .Err(.InvalidId)
+    assert PersistenceId.new("é") == .Err(.InvalidId)
+    assert PersistenceId.new("x".repeat(128)) is .Ok(_)
+    assert PersistenceId.new("x".repeat(129)) == .Err(.InvalidId)
+    assert PersistenceId.name(id()) == "acct-1"
+}
+
+test "contract PER-2: append stores a batch whole, durable when it returns, with consecutive numbers [pending]" {
+    provide { JournalStore.Memory() } {
+        let got = try JournalStore.append([record(1)])
+        assert got is .Err(.NotImplemented)
+    }
+}
+
+test "contract PER-3: read gives the records from a number on, in order, at most limit, and never a torn record [pending]" {
+    provide { JournalStore.Memory() } {
+        let got = try JournalStore.read(id(), 1, 10)
+        assert got is .Err(.NotImplemented)
+    }
+}
+
+test "contract PER-4: repair drops a torn record at the end and gives the dropped bytes, and it never drops a complete record [pending]" {
+    provide { JournalStore.Memory() } {
+        let got = try JournalStore.repair(id())
+        assert got is .Err(.NotImplemented)
+    }
+}
+
+test "contract PER-5: a snapshot replaces the older one as a whole, and a crash keeps the old snapshot [pending]" {
+    provide { JournalStore.Memory() } {
+        let got = try JournalStore.load_snapshot(id())
+        assert got is .Err(.NotImplemented)
+        let snap = SnapshotRecord { id: id(), seq: 1, head: Digest.genesis(), hash: Digest.genesis(), payload: "{\"v\":1}" }
+        let got = try JournalStore.save_snapshot(snap)
+        assert got is .Err(.NotImplemented)
+    }
+}
+
+test "contract PER-6: try_append never waits and returns the payloads in Unstored when the queue is full or the writer has ended [pending]" {
+    let config = JournalConfig.standard(.Sha256)
+    assert config.queue_capacity == 256 && config.batch_max == 64
+    let j = Journal { tap: 0 }
+    assert Journal.try_append(j, ["{\"v\":1}"]) == .Err(Unstored { payloads: ["{\"v\":1}"], error: .NotImplemented })
+}
+
+test "contract PER-7: the writer sends one Persisted for each accepted request, after the batch is durable, in request order [pending]" {
+    let j = Journal { tap: 0 }
+    assert Journal.try_snapshot(j, 1, "{\"v\":1}") == .Err(Unstored { payloads: ["{\"v\":1}"], error: .NotImplemented })
+    assert Journal.try_append(j, []) == .Err(Unstored { payloads: [], error: .NotImplemented })
+}
+
+test "contract PER-8: recovery repairs, loads a good snapshot, verifies each record and replays in order, and stops at a bad record [pending]" {
+    provide { JournalStore.Memory() } {
+        let got = Recovery.run<u64, u64>(.Sha256, id(), 0, restore_number, decode_number, replay_sum)
+        assert got is .Err(.NotImplemented)
+        assert REPLAY_BATCH == 256
+    }
+}
+
+test "contract PER-9: a command is acked after its events are durable and applied, and a durable event is replayed at least once [pending]" {
+    assert handled(.Closed)
+}
+
+test "contract PER-10: a persistent actor takes Attach first, and gives NotAttached to a command before it, or Overloaded above the stash [pending]" {
+    assert PersistentConfig.standard() == PersistentConfig { snapshot_every: 0, stash_capacity: 64 }
+    assert handled(.Closed)
+}
+
+test "contract PER-11: a rejected command writes nothing, and a command without events is acked without a write [pending]" {
+    assert handled(.Closed)
+}
+
+test "contract PER-12: a failed write acks Failed, keeps the state, and ends the actor with an ActorError [pending]" {
+    assert handled(.Io)
+}
+
+test "contract PER-13: the actor asks for a snapshot after each snapshot_every events, and a failed snapshot never fails a command [pending]" {
+    assert handled(.Closed)
+    let j = Journal { tap: 0 }
+    assert Journal.try_snapshot(j, 1, "{}") is .Err(_)
+}
+
+test "contract PER-14: the standard configurations are queue 256, batch 64, stash 64, and no snapshot" {
+    let config = JournalConfig.standard(.Sha256)
+    assert config.queue_capacity == 256 && config.batch_max == 64
+    assert DEFAULT_QUEUE_CAPACITY == 256 && DEFAULT_BATCH_MAX == 64 && DEFAULT_STASH_CAPACITY == 64
+    assert PersistentConfig.standard() == PersistentConfig { snapshot_every: 0, stash_capacity: 64 }
+}
+
+test "contract PER-15: verify walks the whole chain from the genesis hash and gives the last number and the head [pending]" {
+    provide { JournalStore.Memory() } {
+        let got = Journal.verify(.Sha256, id())
+        assert got is .Err(.NotImplemented)
+    }
+}
+
+test "contract PER-16: the file store keeps one journal file and one snapshot file for each id, inside its directory [pending]" {
+    provide { std.sys.MemFs, JournalStore.File("journal") } {
+        let got = try JournalStore.read(id(), 1, 1)
+        assert got is .Err(.NotImplemented)
+    }
+}
+
+test "contract PER-17: dead_letter of the actor ends each Reply in a message with Reply.cancel" {
+    provide { std.tasks.PoolTasks, actors4blood.EventSink.Discard } {
+        assert abandoned_command() == .Some(.Abandoned)
+    }
+    assert is_stored(Persistence.wrap<u64, u64, u64>(.Failed { error: .Closed, payloads: [] }))
+    Persistence.dead_letter<u64, u64, u64>(Persistence.wrap<u64, u64, u64>(.Failed { error: .Closed, payloads: [] }))
+    let recovered = Recovered<u64> { state: 0u64, position: start(), replayed: 0u64, snapshot: .None, snapshot_skipped: false, repaired: 0u64 }
+    Persistence.dead_letter<u64, u64, u64>(.Attach { journal: Journal { tap: 0 }, recovered, config: PersistentConfig.standard() })
+}
+
+test "contract AUD-1: the audit log is the journal of the id audit, with the same chain rules [pending]" {
+    assert AUDIT_ID == "audit"
+    assert AuditEntry.encode(AuditEntry { seq: 1, fact: .Gap { dropped: 1 } }) is .Err(.NotImplemented)
+}
+
+test "contract AUD-2: an audit fact holds names, ids, numbers and hashes, and never the content of a message or an event [pending]" {
+    assert AuditEntry.decode("") is .Err(.NotImplemented)
+}
+
+test "contract AUD-3: the audit sink never waits or fails, and a full queue is counted and shown with a Gap fact [pending]" {
+    let a = Audit { tap: 0 }
+    assert Audit.record(a, .Gap { dropped: 1 }) is .Err(.NotImplemented)
+}
+
+test "contract AUD-4: audit entries are numbered 1, 2, 3 in the order in which the facts reached the writer [pending]" {
+    let a = Audit { tap: 0 }
+    assert Audit.record(a, .Gap { dropped: 2 }) is .Err(.NotImplemented)
+}
+
+test "contract AUD-5: Audit.run drains its queue before it returns, and a second run in one process gives Conflict [pending]" {
+    assert AUDIT_FORMAT == 1
+    provide { JournalStore.Memory(), std.tasks.Tasks.Deterministic } {
+        assert Audit.run<u64>(JournalConfig.standard(.Sha256), start(), { _a => 1 }) is .Err(.NotImplemented)
+    }
+}
+
+test "contract AUD-6: an audit entry is a JSON text with the version v, and a newer version gives UnknownSchema [pending]" {
+    assert AuditEntry.decode("{\"v\":2}") is .Err(.NotImplemented)
+}
+
+test "contract AUD-7: the audit log is checked with Journal.verify, and the caller keeps the head to see a removed end [pending]" {
+    provide { JournalStore.Memory() } {
+        match PersistenceId.new(AUDIT_ID) {
+            .Ok(audit) => assert Journal.verify(.Sha256, audit) is .Err(.NotImplemented),
+            .Err(_) => assert false,
+        }
+    }
+}
