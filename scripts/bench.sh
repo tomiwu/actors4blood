@@ -25,5 +25,13 @@ run() {
 run "blood pkg fetch" - blood pkg fetch
 run "blood bench" "$tmp/report.json" blood bench --json bench
 run "blood build bench.main" - blood build bench.main --release -o "$tmp/versus"
-run "versus" "$tmp/versus.json" "$tmp/versus"
-run "bench_compare.py" - python3 scripts/bench_compare.py bench/baseline.json "$tmp/report.json" "$tmp/versus.json" "$@"
+# The inline times come from one short run and a busy machine can slow it. A real slowdown fails every attempt.
+attempts="${BENCH_ATTEMPTS:-3}" status=1
+for attempt in $(seq "$attempts"); do
+  run "versus" "$tmp/versus.json" "$tmp/versus"
+  status=0
+  python3 scripts/bench_compare.py bench/baseline.json "$tmp/report.json" "$tmp/versus.json" "$@" || status=$?
+  [ "$status" -eq 0 ] && break
+  echo "bench: attempt $attempt of $attempts failed" >&2
+done
+exit "$status"

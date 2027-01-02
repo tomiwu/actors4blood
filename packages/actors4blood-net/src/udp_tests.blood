@@ -1,0 +1,229 @@
+namespace actors4blood_net
+
+@derive(Copy, Eq, Show)
+priv struct Heard { peer: std.sys.SocketAddr, n: u64 }
+
+@derive(Copy)
+priv struct Rig { target: actors4blood.Ref<Datagram<u64>>, tape: u64 }
+
+priv fn note_datagram(move tape: u64, move m: Datagram<u64>) -> Result<actors4blood.Next<u64>, actors4blood.ActorError> {
+    std.hot.with_box_mut<Vec<Heard>, ()>(tape, { log => log.push(Heard { peer: m.peer, n: m.msg }) })
+    .Ok(.Continue { state: tape })
+}
+
+priv fn no_state() -> Result<u64, actors4blood.ActorError> { .Ok(0) }
+
+priv fn lost_datagram(move _m: Datagram<u64>) -> () { }
+
+priv fn datagram_spec() -> actors4blood.ActorSpec<u64, Datagram<u64>> {
+    actors4blood.ActorSpec.new("datagrams", no_state, note_datagram, lost_datagram)
+}
+
+priv fn datagram_roster(mut r: actors4blood.Roster) -> () {
+    r.add("datagrams", { a => a.run(datagram_spec()) })
+}
+
+priv fn with_rig(check: (Rig) -> bool) -> bool needs { std.tasks.Tasks, actors4blood.EventSink } {
+    let tape = std.hot.box_new_shared<Vec<Heard>>([])
+    let passed = match try actors4blood.System.run(actors4blood.SystemConfig.standard(1, 1), datagram_roster, { mut sys =>
+        match try actors4blood.System.spawn_with(mut sys, datagram_spec(), tape) {
+            .Ok(target) => check(Rig { target, tape }),
+            .Err(_) => false,
+        }
+    }) {
+        .Ok((passed, _)) => passed,
+        .Err(_) => false,
+    }
+    std.hot.box_drop<Vec<Heard>>(tape)
+    passed
+}
+
+priv fn heard(tape: u64) -> Vec<Heard> { std.hot.with_box<Vec<Heard>, Vec<Heard>>(tape, { log => log.clone() }) }
+
+priv fn wait_heard(tape: u64, want: Vec<Heard>) -> bool needs { std.tasks.Tasks } {
+    for _ in 0..POLLS {
+        if heard(tape) == want { return true }
+        if (try std.tasks.sleep(std.time.millis(POLL_MS))) is .Err(_) { return false }
+    }
+    false
+}
+
+priv fn bind_with(rig: Rig, body: |UdpSocket| -> bool from {}) -> Result<(bool, NetReport), NetError>
+    needs { std.tasks.Tasks, std.sys.Net } {
+    Udp.bind<Datagram<u64>, u64, actors4blood.JsonCodec, bool>(at(0), codec(), rig.target, { move m => m }, body)
+}
+
+priv struct Peer { fd: std.os.Fd, port: u16 }
+
+priv fn with_peer_at(addr: std.sys.SocketAddr, body: (Peer) -> bool) -> bool needs { std.sys.Net } {
+    match open_socket(addr) {
+        .Ok((fd, port)) => {
+            let peer = Peer { fd, port }
+            let passed = body(peer)
+            let Peer { fd: open, port: _ } = move peer
+            std.sys.Net.close_quiet(move open)
+            passed
+        },
+        .Err(_) => false,
+    }
+}
+
+priv fn peer_sends_to(p: Peer, dest: std.sys.SocketAddr, bytes: [u8]) -> bool needs { std.sys.Net } {
+    (try std.sys.Net.send_to(p.fd, dest, bytes)).is_ok()
+}
+
+priv fn delivers_datagrams(rig: Rig) -> bool needs { std.tasks.Tasks, std.sys.Net } {
+    let served = bind_with(rig, { s =>
+        with_peer_at(at(0), { p =>
+            let dest = at(UdpSocket.port(s))
+            peer_sends_to(p, dest, [55]) && peer_sends_to(p, dest, [120]) && peer_sends_to(p, dest, [56]) &&
+                wait_heard(rig.tape, [Heard { peer: at(p.port), n: 7 }, Heard { peer: at(p.port), n: 8 }])
+        })
+    })
+    decoded<u64, actors4blood.JsonCodec>(codec(), [120]) is .Err(.Malformed { at: _ }) &&
+        served is .Ok((true, NetReport { frames_in: 2, frames_out: 0, refused: 1 }))
+}
+
+priv fn wait_stopped(target: actors4blood.Ref<Datagram<u64>>) -> bool needs { std.tasks.Tasks } {
+    for _ in 0..POLLS {
+        match actors4blood.Ref.try_tell(target, Datagram { peer: at(0), msg: 0 }) {
+            .Err(_) => return true,
+            .Ok(_) => if (try std.tasks.sleep(std.time.millis(POLL_MS))) is .Err(_) { return false },
+        }
+    }
+    false
+}
+
+priv fn counts_refused_datagrams(rig: Rig) -> bool needs { std.tasks.Tasks, std.sys.Net } {
+    actors4blood.Ref.stop(rig.target)
+    if !wait_stopped(rig.target) { return false }
+    let served = bind_with(rig, { s =>
+        with_peer_at(at(0), { p =>
+            let sent = peer_sends_to(p, at(UdpSocket.port(s)), [55])
+            let _ = try std.tasks.sleep(std.time.millis(POLL_MS * 10))
+            sent
+        })
+    })
+    served is .Ok((true, NetReport { frames_in: 0, frames_out: 0, refused: 1 }))
+}
+
+priv fn refuses_taken_address(rig: Rig) -> bool needs { std.tasks.Tasks, std.sys.Net } {
+    with_peer_at(at(0), { p =>
+        Udp.bind<Datagram<u64>, u64, actors4blood.JsonCodec, bool>(
+            at(p.port), codec(), rig.target, { move m => m }, { _s => true },
+        ) is .Err(.Io)
+    })
+}
+
+priv fn peer_hears(p: Peer, s: UdpSocket) -> bool needs { std.sys.Net } {
+    let buf = std.bytes.Bytes.with_capacity(16)
+    match try std.sys.Net.recv_from(p.fd, mut buf, 16) {
+        .Ok(info) => info.addr == at(UdpSocket.port(s)) && buf.view_of() == [53],
+        .Err(_) => false,
+    }
+}
+
+priv fn replies(p: Peer, s: UdpSocket) -> bool needs { std.sys.Net } {
+    UdpSocket.try_send_to<u64, actors4blood.JsonCodec>(s, codec(), at(p.port), 5) is .Ok(_) && peer_hears(p, s)
+}
+
+priv fn sends_to_peer(rig: Rig) -> bool needs { std.tasks.Tasks, std.sys.Net } {
+    bind_bool(rig, { s => with_peer_at(at(0), { p => replies(p, s) }) }, NetReport { frames_in: 0, frames_out: 1, refused: 0 })
+}
+
+priv fn bind_bool(rig: Rig, body: |UdpSocket| -> bool from {}, want: NetReport) -> bool needs { std.tasks.Tasks, std.sys.Net } {
+    bind_with(rig, body) is .Ok((true, report)) && report == want
+}
+
+priv fn send_after_end_is_closed(rig: Rig) -> bool needs { std.tasks.Tasks, std.sys.Net } {
+    let ended = Udp.bind<Datagram<u64>, u64, actors4blood.JsonCodec, UdpSocket>(at(0), codec(), rig.target, { move m => m }, { s => s })
+    match ended {
+        .Ok((s, _)) => unsent_is(UdpSocket.try_send_to<u64, actors4blood.JsonCodec>(s, codec(), at(1), 5), 5, .Closed),
+        .Err(_) => false,
+    }
+}
+
+priv fn ends_with_report(rig: Rig) -> bool needs { std.tasks.Tasks, std.sys.Net } {
+    bind_bool(rig, { s =>
+        let all = [UdpSocket.try_send_to<u64, actors4blood.JsonCodec>(s, codec(), at(1), n) is .Ok(_) for n in 0..3u64]
+        all == [true, true, true]
+    }, NetReport { frames_in: 0, frames_out: 3, refused: 0 })
+}
+
+priv fn unsent_is<M: std.Eq>(r: Result<(), Unsent<M>>, msg: M, error: NetError) -> bool {
+    match r {
+        .Err(u) => u.msg == msg && u.error == error,
+        .Ok(_) => false,
+    }
+}
+
+priv fn queued_socket(capacity: u64) -> Option<(UdpSocket, std.sync.Channel<Datagram<std.bytes.Bytes>>)> {
+    match open_queue(capacity) {
+        .Some((queue, tap)) => .Some((UdpSocket { tap, port: 0 }, queue)),
+        .None => .None,
+    }
+}
+
+@derive(Copy)
+priv struct RefuseEncode {}
+
+impl actors4blood.Codec<u64> for RefuseEncode {
+    fn encode(_c: RefuseEncode, _msg: u64) -> Result<std.bytes.Bytes, actors4blood.CodecError> {
+        .Err(.Malformed { at: 0 })
+    }
+    fn decode(_c: RefuseEncode, bytes: [u8]) -> Result<u64, actors4blood.CodecError> {
+        actors4blood.Codec.decode(codec(), bytes)
+    }
+}
+
+priv fn send_number(s: UdpSocket, n: u64) -> Result<(), Unsent<u64>> {
+    UdpSocket.try_send_to<u64, actors4blood.JsonCodec>(s, codec(), at(7), n)
+}
+
+priv fn send_to_is_exact() -> bool {
+    let .Some((s, queue)) = queued_socket(1) else { return false }
+    let first = send_number(s, 9) is .Ok(_)
+    let full = unsent_is(send_number(s, 8), 8, .Overloaded)
+    let huge: Vec<u64> = [1234567890 for _ in 0..9000u64]
+    let large = unsent_is(UdpSocket.try_send_to<Vec<u64>, actors4blood.JsonCodec>(s, codec(), at(7), huge.clone()), huge, .FrameTooLarge)
+    let bad = unsent_is(UdpSocket.try_send_to<u64, RefuseEncode>(s, RefuseEncode {}, at(7), 4), 4, .Malformed { at: 0 })
+    let queued = queue.try_recv() is .Ok(d) && d.peer == at(7) && d.msg.view_of() == [57]
+    close_outbox(s.tap, move queue)
+    first && full && large && bad && queued && unsent_is(send_number(s, 6), 6, .Closed)
+}
+
+test "a bind on an address that is in use gives Io" {
+    provide { std.sys.Net.Live, std.tasks.PoolTasks, actors4blood.EventSink.Discard } { assert with_rig(refuses_taken_address) }
+}
+
+test "a datagram that the target refuses is counted and the socket goes on" {
+    provide { std.sys.Net.Live, std.tasks.PoolTasks, actors4blood.EventSink.Discard } { assert with_rig(counts_refused_datagrams) }
+}
+
+test "a send after the end of bind gives Closed" {
+    provide { std.sys.Net.Live, std.tasks.PoolTasks, actors4blood.EventSink.Discard } { assert with_rig(send_after_end_is_closed) }
+}
+
+test "a datagram above 65507 bytes gives FrameTooLarge" {
+    let huge: Vec<u64> = [1234567890 for _ in 0..9000u64]
+    assert encode_datagram<Vec<u64>, actors4blood.JsonCodec>(codec(), huge) is .Err(.FrameTooLarge)
+    assert encode_datagram<u64, actors4blood.JsonCodec>(codec(), 7).map({ move b => b.into_vec() }) == .Ok([55])
+}
+
+priv fn delivers_after_oversize(rig: Rig) -> bool needs { std.tasks.Tasks, std.sys.Net } {
+    let served = Udp.bind<Datagram<u64>, u64, actors4blood.JsonCodec, bool>(
+        std.sys.SocketAddr.localhost_v6(0), codec(), rig.target, { move m => m }, { s =>
+            with_peer_at(std.sys.SocketAddr.localhost_v6(0), { p =>
+                let dest = std.sys.SocketAddr.localhost_v6(UdpSocket.port(s))
+                let big: Vec<u8> = [120 for _ in 0..65508u64]
+                peer_sends_to(p, dest, big) && peer_sends_to(p, dest, [55]) &&
+                    wait_heard(rig.tape, [Heard { peer: std.sys.SocketAddr.localhost_v6(p.port), n: 7 }])
+            })
+        },
+    )
+    served is .Ok((true, NetReport { frames_in: 1, frames_out: 0, refused: 1 }))
+}
+
+test "an IPv6 datagram above 65507 bytes is refused and the next datagram still arrives" {
+    provide { std.sys.Net.Live, std.tasks.PoolTasks, actors4blood.EventSink.Discard } { assert with_rig(delivers_after_oversize) }
+}

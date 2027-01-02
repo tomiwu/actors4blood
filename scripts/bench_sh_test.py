@@ -14,7 +14,13 @@ if [ "$1" = "pkg" ] && [ "${FAIL_STEP:-}" = "fetch" ]; then echo "fetch error: n
 if [ "$1" = "bench" ] && [ "${FAIL_STEP:-}" = "bench" ]; then echo "bench error: unknown benchmark"; exit 4; fi
 if [ "$1" = "bench" ]; then echo '{"ok": true, "benchmarks": []}'; fi
 if [ "$1" = "build" ] && [ "${FAIL_STEP:-}" = "build" ]; then echo "build error: clang not found" >&2; exit 5; fi
-if [ "$1" = "build" ]; then printf '#!/usr/bin/env bash\necho "{\"versus\": []}"\n' > "$4"; chmod +x "$4"; fi
+if [ "$1" = "build" ]; then
+  cat > "$5" <<'EOF'
+#!/usr/bin/env bash
+echo '{"ok": true, "results": [], "yardstick_ns": 1}'
+EOF
+  chmod +x "$5"
+fi
 """
 
 
@@ -44,6 +50,12 @@ class BenchScriptTest(unittest.TestCase):
         self.assertEqual(r.returncode, 5)
         self.assertIn("step 'blood build bench.main' failed with status 5", r.stderr)
         self.assertIn("build error: clang not found", r.stderr)
+
+    def test_a_failed_comparison_is_tried_again_and_still_fails(self):
+        r = self.run_bench("")
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(r.stdout.count("bench: FAIL"), 3)
+        self.assertIn("bench: attempt 2 of 3 failed", r.stderr)
 
 
 if __name__ == "__main__":
