@@ -47,7 +47,8 @@ A local test on Blood 0.0.30 proved this form with a `file://` repository.
 3. #17: package contracts and compiling stubs.
 4. #18: TLA+ model, checked by TLC in the required CI job `model`.
 5. #3 to #11: implementation module by module, against `docs/contracts.md`.
-6. #12 to #16: later versions v0.2 to v0.4.
+6. #12 to #16: tracking epics for v0.2 to v0.4. The loop does not take them.
+7. #35 to #41: v0.2 slices. #42 to #47: v0.3 slices. #48 to #50: v0.4 slices. Each version starts with a design issue that extends `docs/contracts.md` (contracts first).
 
 | Issue | Blocked by |
 |---|---|
@@ -63,6 +64,22 @@ A local test on Blood 0.0.30 proved this form with a `file://` repository.
 | #9 Codec interface | #4, #17 |
 | #10 Testkit | #6, #17 |
 | #11 Benchmarks | #7, #17 |
+| #35 Design: v0.2 contracts and TLA+ model of streams | v0.1 done |
+| #36 Streams: Source and bounded buffer | #35 |
+| #37 Streams: Flow operators | #36 |
+| #38 Streams: Sink, run and cancellation | #37 |
+| #39 Net: TCP adapters | #38 |
+| #40 Net: UDP adapter | #39 |
+| #41 Agents | #40 |
+| #42 Design: v0.3 contracts and TLA+ model of journal replay | #41 |
+| #43 Persistence: hash-chained journal records | #42 |
+| #44 Persistence: backend interface and file backend | #43 |
+| #45 Persistence: SQLite backend | #44 |
+| #46 Persistence: persistent actors and at-least-once | #45 |
+| #47 Audit log | #46 |
+| #48 Design: v0.4 contracts for telemetry | #47 |
+| #49 Telemetry: EventSink layer | #48 |
+| #50 Telemetry: OTLP export | #49 |
 
 ## 4. Decisions (veto allowed)
 

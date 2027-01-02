@@ -26,6 +26,7 @@ blood test
 scripts/repeat-tests.sh
 python3 scripts/check_repo_test.py
 python3 scripts/bench_compare_test.py
+python3 scripts/bench_sh_test.py
 [ -x .sandcastle/node_modules/.bin/tsx ] || npm ci --no-audit --no-fund --prefix .sandcastle
 npm --prefix .sandcastle run test:loop
 .sandcastle/node_modules/.bin/tsx scripts/secret-log-test.mts
