@@ -502,7 +502,7 @@ check(
   const rawUses = (source.match(/\b(?:nativeSpawnSync|nativeExecFileSync)\b/g) ?? []).length;
   check(
     "retry: each network command uses a common wrapper",
-    (source.match(/retrySync\(/g) ?? []).length === 2 && rawUses === 6,
+    (source.match(/retrySync\(/g) ?? []).length === 2 && rawUses === 5,
     "raw uses: " + rawUses,
   );
 
@@ -532,6 +532,108 @@ check(
     /const resumed = existing \? undefined : findResumeBranch\(issue\.number\)/.test(source) &&
       source.includes("resumed?.name"),
   );
+}
+
+{
+  // Start the real main module in dry-run mode with fake commands and fake credentials.
+  const { spawnSync: startupSpawn } = await import("node:child_process");
+  const { writeFileSync: startupWrite, mkdirSync: startupMkdir, chmodSync: startupChmod, rmSync: startupRm } = await import("node:fs");
+  const dir = mkdtempSync(join(tmpdir(), "loop-startup-"));
+  const nl = String.fromCharCode(10);
+  try {
+    startupMkdir(join(dir, ".sandcastle"));
+    startupMkdir(join(dir, "bin"));
+    startupWrite(join(dir, ".sandcastle", "checks.json"), readFileSync(join(import.meta.dirname, "checks.json")));
+    startupWrite(join(dir, ".sandcastle", ".env"), "CURSOR_API_KEY=fake-test-value" + nl);
+    const fake: Record<string, string[]> = {
+      agent: ["#!/bin/sh", "echo 'grok-4.7-high - Grok 4.7'", ""],
+      gh: ["#!/bin/sh", "echo '[]'", ""],
+      git: ["#!/bin/sh", "exit 0", ""],
+    };
+    for (const [name, content] of Object.entries(fake)) {
+      const path = join(dir, "bin", name);
+      startupWrite(path, content.join(nl));
+      startupChmod(path, 0o755);
+    }
+    const r = startupSpawn(join(import.meta.dirname, "node_modules", ".bin", "tsx"), [join(import.meta.dirname, "run.mts")], {
+      cwd: dir,
+      encoding: "utf8",
+      timeout: 30000,
+      env: {
+        PATH: join(dir, "bin") + ":" + (process.env.PATH ?? ""),
+        HOME: dir,
+        DRY_RUN: "1",
+        REVIEW_AGENT: "cursor",
+        REVIEW_CURSOR_MODELS: "grok-4.7-high",
+        CURSOR_FALLBACK: "0",
+        STATUS_FILE: join(dir, "status.json"),
+      },
+    });
+    const output = (r.stdout ?? "") + (r.stderr ?? "");
+    check(
+      "startup: dry run starts with the retry wrappers",
+      r.status === 0 && output.includes("Agent chain:") && !output.includes("ReferenceError"),
+      "exit " + r.status + ": " + output.slice(0, 1500),
+    );
+  } finally {
+    startupRm(dir, { recursive: true, force: true });
+  }
+}
+
+{
+  const { spawn: crashSpawn } = await import("node:child_process");
+  const { createServer } = await import("node:http");
+  const { mkdirSync: crashMkdir, rmSync: crashRm } = await import("node:fs");
+  const dir = mkdtempSync(join(tmpdir(), "loop-startup-crash-"));
+  const events: { event?: string; authorization?: string }[] = [];
+  const server = createServer((req, res) => {
+    let body = "";
+    req.on("data", (c) => { body += c; });
+    req.on("end", () => {
+      try { events.push({ event: JSON.parse(body).event, authorization: req.headers.authorization }); } catch {}
+      res.end("ok");
+    });
+  });
+  try {
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("No test server address.");
+    crashMkdir(join(dir, ".sandcastle"));
+    crashMkdir(join(dir, "bin"));
+    // No checks.json: the real entry point fails during startup.
+    const start = readFileSync(join(import.meta.dirname, "..", "scripts", "start-loop.sh"), "utf8");
+    const entry = start.match(/tsx" \.sandcastle\/(run|main)\.mts/)?.[1] ?? "main";
+    const child = crashSpawn(join(import.meta.dirname, "node_modules", ".bin", "tsx"), [join(import.meta.dirname, entry + ".mts")], {
+      cwd: dir,
+      env: {
+        PATH: join(dir, "bin") + ":" + (process.env.PATH ?? ""),
+        HOME: dir,
+        DRY_RUN: "1",
+        STATUS_FILE: join(dir, "status.json"),
+        LOOP_WEBHOOK_URL: "http://127.0.0.1:" + address.port + "/event",
+        LOOP_WEBHOOK_KEY: "fake-webhook-value",
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let output = "";
+    child.stdout.on("data", (c) => { output += c; });
+    child.stderr.on("data", (c) => { output += c; });
+    const timer = setTimeout(() => child.kill("SIGKILL"), 30000);
+    const code = await new Promise<number | null>((resolve) => {
+      child.on("error", () => resolve(null));
+      child.on("close", (c) => resolve(c));
+    });
+    clearTimeout(timer);
+    check(
+      "startup: crash sends one loop_crashed event",
+      code !== 0 && code !== null && events.length === 1 && events[0].event === "loop_crashed" && events[0].authorization === "Bearer fake-webhook-value",
+      "exit " + code + ", events " + JSON.stringify(events.map((e) => e.event)) + ": " + output.slice(0, 800),
+    );
+  } finally {
+    server.closeAllConnections();
+    server.close();
+    crashRm(dir, { recursive: true, force: true });
+  }
 }
 
 const t0 = Date.now();

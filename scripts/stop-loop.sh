@@ -13,7 +13,7 @@ if [ -f "$PIDFILE" ]; then
   [ -n "$pgid" ] && kill -KILL -- "-$pgid" 2>/dev/null
   rm -f "$PIDFILE"
 fi
-pkill -f "${DIR}/.sandcastle/node_modules/.bin/tsx .sandcastle/main.mts" 2>/dev/null
+pkill -f "${DIR}/.sandcastle/node_modules/.bin/tsx .sandcastle/(main|run).mts" 2>/dev/null
 # shellcheck disable=SC1091
 source "$DIR/scripts/podman-env.sh"
 for c in $(podman --cgroup-manager=cgroupfs --events-backend=file ps -q 2>/dev/null); do

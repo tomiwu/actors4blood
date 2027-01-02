@@ -655,7 +655,8 @@ function networkWait(cmd: string, args: readonly string[]) {
   };
 }
 
-const spawnSync = ((cmd: string, args: readonly string[] = [], options: any = {}) => {
+// A function declaration is available before the top-level code runs.
+function spawnSync(cmd: string, args: readonly string[] = [], options: any = {}): any {
   if (!isRetryableCommand(cmd, args)) return (nativeSpawnSync as any)(cmd, args, options);
   const inherit = options?.stdio === "inherit";
   const opts = inherit ? { ...options, stdio: ["inherit", "inherit", "pipe"] } : options;
@@ -671,7 +672,7 @@ const spawnSync = ((cmd: string, args: readonly string[] = [], options: any = {}
   );
   if (inherit && result.stderr) process.stderr.write(redact(String(result.stderr)));
   return result;
-}) as typeof nativeSpawnSync;
+}
 
 function sh(cmd: string, args: string[]): string {
   const run = () => {

@@ -22,7 +22,7 @@ PIDFILE="$STATE/${NAME}-loop.pid"
 if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
   echo "running: pid $(cat "$PIDFILE")"; exit 0
 fi
-if pgrep -f "${DIR}/.sandcastle/node_modules/.bin/tsx .sandcastle/main.mts" >/dev/null; then
+if pgrep -f "${DIR}/.sandcastle/node_modules/.bin/tsx .sandcastle/(main|run).mts" >/dev/null; then
   echo "running: a loop process exists without a pid file"; exit 0
 fi
 
@@ -135,7 +135,7 @@ path.write_text(json.dumps({
 PY
 
 # Redact all output before it reaches the log. The pid file holds the supervisor process group.
-setsid nohup bash -c 'cd "$1" && set -o pipefail && "$1/.sandcastle/node_modules/.bin/tsx" .sandcastle/main.mts 2>&1 | "$1/.sandcastle/node_modules/.bin/tsx" .sandcastle/redact-stream.mts >>"$2"' _ "$DIR" "$LOG" 9>&- &
+setsid nohup bash -c 'cd "$1" && set -o pipefail && "$1/.sandcastle/node_modules/.bin/tsx" .sandcastle/run.mts 2>&1 | "$1/.sandcastle/node_modules/.bin/tsx" .sandcastle/redact-stream.mts >>"$2"' _ "$DIR" "$LOG" 9>&- &
 echo $! >"$PIDFILE"
 sleep 5
 if ! kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
