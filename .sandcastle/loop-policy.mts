@@ -2,7 +2,9 @@
 // Pure functions, plus one atomic status-file writer. Same file in every Sandcastle loop:
 // e1003-firmware, automations, e1003-calendar and the project-blueprint template.
 // Self-test: `npx tsx .sandcastle/loop-policy-test.mts`.
-import { renameSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { realpathSync, renameSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 
 export type Effort = "low" | "medium" | "high" | "xhigh" | "max";
 export type Phase =
@@ -504,4 +506,67 @@ export function failedRequiredJobs(
         .map((j) => j.name),
     ),
   ];
+}
+
+// Stale worktree of a resumed branch (crash of 2027-01-02 13:20).
+// Sandcastle creates the worktree under <repo>/.sandcastle/worktrees. In this project that
+// directory is a symlink, so Sandcastle does not see the old worktree as its own and stops
+// with WorktreeError: "Branch ... is already checked out in worktree at ...".
+// Before the sandbox starts, remove a worktree that holds the branch when it is under the
+// managed worktrees directory and it is clean. Refuse when it has uncommitted changes.
+export type StaleWorktreeResult = { removed: string[]; kept: string[] };
+
+function gitOut(repoDir: string, args: string[]): string {
+  const r = spawnSync("git", ["-C", repoDir, ...args], { encoding: "utf8" });
+  if (r.status !== 0) throw new Error("git " + args.join(" ") + " failed: " + (r.stderr || r.stdout || ""));
+  return r.stdout;
+}
+
+function realOrSelf(p: string): string {
+  try {
+    return realpathSync(p);
+  } catch {
+    return resolve(p);
+  }
+}
+
+export function worktreesHoldingBranch(porcelain: string, branch: string): string[] {
+  const want = "branch refs/heads/" + branch;
+  const found: string[] = [];
+  for (const block of porcelain.split("\n\n")) {
+    const lines = block.split("\n").map((l) => l.trim()).filter(Boolean);
+    const path = lines.find((l) => l.startsWith("worktree "))?.slice("worktree ".length);
+    if (path && lines.includes(want)) found.push(path);
+  }
+  return found;
+}
+
+export function releaseStaleBranchWorktrees(repoDir: string, branch: string): StaleWorktreeResult {
+  const managed = realOrSelf(join(repoDir, ".sandcastle", "worktrees"));
+  const top = realOrSelf(repoDir);
+  const holders = worktreesHoldingBranch(gitOut(repoDir, ["worktree", "list", "--porcelain"]), branch);
+  const removed: string[] = [];
+  const kept: string[] = [];
+  for (const holder of holders) {
+    const real = realOrSelf(holder);
+    if (real === top) {
+      kept.push(holder);
+      continue;
+    }
+    const inside = real === managed || real.startsWith(managed.endsWith("/") ? managed : managed + "/");
+    if (!inside) {
+      kept.push(holder);
+      continue;
+    }
+    const dirty = gitOut(holder, ["status", "--porcelain", "--untracked-files=all"]).trim();
+    if (dirty) {
+      throw new Error(
+        "Refusing to remove the stale worktree " + holder + " of branch " + branch +
+          " because it has uncommitted changes. Commit or move them, then start the loop again.",
+      );
+    }
+    gitOut(repoDir, ["worktree", "remove", holder]);
+    removed.push(holder);
+  }
+  return { removed, kept };
 }

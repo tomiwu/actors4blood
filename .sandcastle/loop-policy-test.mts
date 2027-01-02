@@ -741,6 +741,71 @@ check("sleepUntil: wall-clock deadline reached", Date.now() - t0 >= 120);
 await sleepUntil(t0 - 1000);
 check("sleepUntil: past deadline returns at once", Date.now() - t0 < 1000);
 
+// Stale worktree of a resumed branch.
+{
+  const { mkdtempSync, mkdirSync, writeFileSync: write, symlinkSync, existsSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { spawnSync } = await import("node:child_process");
+  const { releaseStaleBranchWorktrees } = await import("./loop-policy.mts");
+  const root = mkdtempSync(join(tmpdir(), "stale-wt-"));
+  const repo = join(root, "repo");
+  const store = join(root, "podman-worktrees");
+  const git = (cwd: string, args: string[]) => {
+    const r = spawnSync("git", ["-C", cwd, ...args], { encoding: "utf8" });
+    if (r.status !== 0) throw new Error(args.join(" ") + ": " + r.stderr);
+    return r.stdout;
+  };
+  mkdirSync(repo);
+  mkdirSync(store);
+  git(repo, ["init", "-q", "-b", "main"]);
+  git(repo, ["config", "user.name", "loop test"]);
+  git(repo, ["config", "user.email", "loop-test@localhost"]);
+  write(join(repo, "a.txt"), "a\n");
+  git(repo, ["add", "a.txt"]);
+  git(repo, ["commit", "-q", "-m", "init"]);
+  mkdirSync(join(repo, ".sandcastle"));
+  symlinkSync(store, join(repo, ".sandcastle", "worktrees"));
+  const branch = "sandcastle/issue-39-1";
+  const stale = join(store, "sandcastle-issue-39-1");
+  git(repo, ["worktree", "add", "-q", "-b", branch, stale]);
+  const listed = () => git(repo, ["worktree", "list", "--porcelain"]);
+  check("stale worktree: the branch is checked out before the resume", listed().includes(stale));
+
+  const clean = releaseStaleBranchWorktrees(repo, branch);
+  check("stale worktree: a clean stale worktree is removed", clean.removed.length === 1 && !existsSync(stale), JSON.stringify(clean));
+  check("stale worktree: the branch is free after the removal", !listed().includes("branch refs/heads/" + branch));
+  const next = join(store, "sandcastle-issue-39-1-next");
+  const again = spawnSync("git", ["-C", repo, "worktree", "add", next, branch], { encoding: "utf8" });
+  check("stale worktree: git can check out the branch again", again.status === 0, again.stderr);
+  git(repo, ["worktree", "remove", next]);
+
+  git(repo, ["worktree", "add", "-q", stale, branch]);
+  write(join(stale, "dirty.txt"), "not committed\n");
+  let refused = "";
+  try {
+    releaseStaleBranchWorktrees(repo, branch);
+  } catch (e) {
+    refused = String(e);
+  }
+  check("stale worktree: a worktree with uncommitted changes is not removed", refused.includes("uncommitted changes") && existsSync(join(stale, "dirty.txt")), refused);
+  rmSync(join(stale, "dirty.txt"));
+  git(repo, ["worktree", "remove", stale]);
+
+  const outside = join(root, "outside");
+  git(repo, ["worktree", "add", "-q", outside, branch]);
+  const kept = releaseStaleBranchWorktrees(repo, branch);
+  check("stale worktree: a worktree outside .sandcastle/worktrees is kept", kept.removed.length === 0 && existsSync(outside) && kept.kept.length === 1, JSON.stringify(kept));
+  git(repo, ["worktree", "remove", outside]);
+
+  const mainSrc = readFileSync(new URL("./main.mts", import.meta.url), "utf8");
+  const call = mainSrc.indexOf("releaseStaleBranchWorktrees(");
+  const sandbox = mainSrc.indexOf("sandcastle.createSandbox(", call === -1 ? 0 : call);
+  check("stale worktree: main releases the stale worktree before it creates the sandbox", call !== -1 && sandbox !== -1 && call < sandbox);
+  check("comment: the merge policy names the required check gate", mainSrc.includes("required check `gate`") && !mainSrc.includes("all 8 required checks"));
+  rmSync(root, { recursive: true, force: true });
+}
+
 if (fails) {
   console.log(`\n${fails} loop-policy test(s) failed.`);
   process.exit(1);
