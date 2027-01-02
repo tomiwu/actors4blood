@@ -66,6 +66,7 @@ def scan_blood(text):
 
 MAX_COMMENT_LINES = 3
 COMMENT_LIMITS = {}
+TEST_DECL = re.compile(r"^test\s", re.M)
 REAL_HANDLER = re.compile(r"\bstd\.sys\.(?:Host|SystemFs)\b")
 FOREIGN_CODE = re.compile(r"\bstd\.Unsafe\b|\bextern\b|@export\b|@ptr\b|\ballow_ffi\b")
 TRAPPING_CODE = re.compile(r"\bassert\b|\bpanic\b|\btodo\b|\bunimplemented\b|\bunreachable\b|\babort\b|\.unwrap\(")
@@ -79,7 +80,7 @@ PACKAGE_NAME = re.compile(r'^\s*name:\s*"([a-z][a-z0-9_]*)"', re.M)
 
 
 def check_blood(path, text, package):
-    """Only `main` provides handlers, and a test never provides a real host handler. No FFI. Few comments. Right namespace."""
+    """Only `main` provides handlers, a test never provides a real host handler, and a tests file has a test. No FFI. Few comments. Right namespace."""
     code, comment_lines = scan_blood(text)
     is_test = path.endswith("_tests.blood")
     bad_provide = [m for m in PROVIDE.finditer(code)
@@ -89,6 +90,7 @@ def check_blood(path, text, package):
         (not is_test and path.startswith("packages/") and TRAPPING_CODE.search(code),
          "library code must not panic or trap (assert, panic, todo, unimplemented, unreachable, abort, unwrap)"),
         (is_test and REAL_HANDLER.search(code), "a test must not provide a real host handler (std.sys.Host, std.sys.SystemFs)"),
+        (is_test and not TEST_DECL.search(code), "a tests file must have a test"),
         (not is_test and bad_provide, "only main in main.blood may provide handlers"),
         (len(comment_lines) > COMMENT_LIMITS.get(path, MAX_COMMENT_LINES),
          f"{len(comment_lines)} comment lines, the maximum is {COMMENT_LIMITS.get(path, MAX_COMMENT_LINES)}"),

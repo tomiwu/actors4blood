@@ -31,6 +31,12 @@ class BloodRulesTest(unittest.TestCase):
     def test_a_test_may_provide_a_fake_handler(self):
         self.assertEqual(c.check_blood("a/src/a_tests.blood", "namespace x\ntest \"t\" { provide { std.sys.MemFs } { } }\n", "x"), [])
 
+    def test_a_tests_file_must_have_a_test(self):
+        empty = "namespace x\npriv fn helper() -> bool { true }\n"
+        with_test = "namespace x\ntest \"t\" { assert true }\n"
+        self.assertTrue(c.check_blood("a/src/a_tests.blood", empty, "x"))
+        self.assertEqual(c.check_blood("a/src/a_tests.blood", with_test, "x"), [])
+
     def test_a_word_in_a_string_or_comment_is_not_code(self):
         self.assertEqual(c.check_blood("a/src/a.blood", 'namespace x\n// provide std.Unsafe\nfn f() -> str { "provide extern" }\n', "x"), [])
 

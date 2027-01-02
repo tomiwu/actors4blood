@@ -21,7 +21,9 @@ impl Stage<u64, u64> for TestStage {
     }
 }
 
-priv fn stage_pump(sub: actors4blood.Ref<Downstream<u64>>, move items: Vec<u64>, mode: Mode, released: u64) -> Pump<u64, u64, TestStage> {
+priv fn stage_pump(
+    sub: actors4blood.Ref<Downstream<u64>>, move items: Vec<u64>, mode: Mode, released: u64,
+) -> Pump<u64, u64, TestStage> {
     pump_of(Source { items }, sub, TestStage { mode, released })
 }
 
@@ -29,8 +31,10 @@ priv fn released_is(released: u64, expected: Vec<u64>) -> bool {
     std.hot.with_box<Vec<u64>, bool>(released, { log => log == expected })
 }
 
-priv fn on_stage(config: StreamConfig, check: (mut actors4blood.System, actors4blood.Ref<Downstream<u64>>, u64, u64) -> bool) -> bool
-    needs { std.tasks.Tasks, actors4blood.EventSink } {
+priv fn on_stage(
+    config: StreamConfig,
+    check: (mut actors4blood.System, actors4blood.Ref<Downstream<u64>>, u64, u64) -> bool,
+) -> bool needs { std.tasks.Tasks, actors4blood.EventSink } {
     let released = std.hot.box_new<Vec<u64>>([])
     let passed = on_subscriber(config, { mut sys, sub, tape => check(mut sys, sub, tape, released) })
     std.hot.box_drop<Vec<u64>>(released)
@@ -41,7 +45,9 @@ priv fn ran_to_end(mut sys: actors4blood.System, move next: actors4blood.Next<Pu
     actors4blood.System.run_ready(mut sys) is .Some(_) && next is .Stop
 }
 
-priv fn maps_in_order(mut sys: actors4blood.System, sub: actors4blood.Ref<Downstream<u64>>, tape: u64, released: u64) -> bool {
+priv fn maps_in_order(
+    mut sys: actors4blood.System, sub: actors4blood.Ref<Downstream<u64>>, tape: u64, released: u64,
+) -> bool {
     let next = on_demand(stage_pump(sub, [1, 2, 3], .Double, released), 5)
     ran_to_end(mut sys, move next) && tape_is(tape, [
         Downstream.Element { value: 2 }, Downstream.Element { value: 4 }, Downstream.Element { value: 6 },
@@ -49,7 +55,9 @@ priv fn maps_in_order(mut sys: actors4blood.System, sub: actors4blood.Ref<Downst
     ])
 }
 
-priv fn filters_in_order(mut sys: actors4blood.System, sub: actors4blood.Ref<Downstream<u64>>, tape: u64, released: u64) -> bool {
+priv fn filters_in_order(
+    mut sys: actors4blood.System, sub: actors4blood.Ref<Downstream<u64>>, tape: u64, released: u64,
+) -> bool {
     let next = on_demand(stage_pump(sub, [1, 2, 3, 4, 5, 6], .Odd, released), 5)
     ran_to_end(mut sys, move next) && tape_is(tape, [
         Downstream.Element { value: 1 }, Downstream.Element { value: 3 }, Downstream.Element { value: 5 },
@@ -64,27 +72,92 @@ priv fn rest_after(move next: actors4blood.Next<Pump<u64, u64, TestStage>>) -> O
     }
 }
 
-priv fn stage_holds_source(mut sys: actors4blood.System, sub: actors4blood.Ref<Downstream<u64>>, tape: u64, released: u64) -> bool {
+priv fn stage_holds_source(
+    mut sys: actors4blood.System, sub: actors4blood.Ref<Downstream<u64>>, tape: u64, released: u64,
+) -> bool {
     let next = on_demand(stage_pump(sub, [1, 2, 3, 4, 5, 6], .Double, released), 2)
     actors4blood.System.run_ready(mut sys) is .Some(_) && tape_is(tape, elements([2, 4])) &&
         rest_after(move next) == .Some([6, 5, 4, 3])
 }
 
-priv fn skip_costs_no_demand(mut sys: actors4blood.System, sub: actors4blood.Ref<Downstream<u64>>, tape: u64, released: u64) -> bool {
+priv fn skip_costs_no_demand(
+    mut sys: actors4blood.System, sub: actors4blood.Ref<Downstream<u64>>, tape: u64, released: u64,
+) -> bool {
     let next = on_demand(stage_pump(sub, [1, 2, 3, 4, 5, 6], .Odd, released), 2)
     actors4blood.System.run_ready(mut sys) is .Some(_) && tape_is(tape, elements([1, 3])) &&
         rest_after(move next) == .Some([6, 5, 4])
 }
 
-priv fn fails_and_releases(mut sys: actors4blood.System, sub: actors4blood.Ref<Downstream<u64>>, tape: u64, released: u64) -> bool {
+priv fn fails_and_releases(
+    mut sys: actors4blood.System, sub: actors4blood.Ref<Downstream<u64>>, tape: u64, released: u64,
+) -> bool {
     let next = on_demand(stage_pump(sub, [1, 2, 3, 4, 5], .FailAtThree, released), 10)
     ran_to_end(mut sys, move next) && tape_is(tape, [
         Downstream.Element { value: 1 }, Downstream.Element { value: 2 }, Downstream.Failed { error: .StageFailed },
     ]) && released_is(released, [4, 5])
 }
 
-priv fn failed_sends_nothing_more(mut sys: actors4blood.System, sub: actors4blood.Ref<Downstream<u64>>, tape: u64, released: u64) -> bool {
+priv fn failed_sends_nothing_more(
+    mut sys: actors4blood.System, sub: actors4blood.Ref<Downstream<u64>>, tape: u64, released: u64,
+) -> bool {
     let next = on_demand(stage_pump(sub, [3, 1, 2], .FailAtThree, released), 1)
     ran_to_end(mut sys, move next) && tape_is(tape, [Downstream.Failed { error: .StageFailed }]) &&
         released_is(released, [1, 2])
+}
+
+priv fn refused_mapped_stays_with_pump(
+    mut sys: actors4blood.System, sub: actors4blood.Ref<Downstream<u64>>, tape: u64, released: u64,
+) -> bool {
+    let p = stage_pump(sub, [1, 2, 3, 4, 5, 6], .Double, released)
+    p.credit = 10
+    emit(mut p)
+    let held = p.held == .Some(8) && p.rest == [6, 5] && p.credit == 0
+    p.credit = 1
+    held && actors4blood.System.run_ready(mut sys) is .Some(_) && tape_is(tape, elements([2, 4, 6])) &&
+        { emit(mut p); p.held.is_none() && p.rest == [6, 5] } &&
+        actors4blood.System.run_ready(mut sys) is .Some(_) && tape_is(tape, elements([2, 4, 6, 8]))
+}
+
+priv fn retry_failed(
+    mut sys: actors4blood.System, move state: Pump<u64, u64, TestStage>, tape: u64, released: u64,
+) -> bool {
+    actors4blood.System.run_ready(mut sys) is .Some(_) && tape_is(tape, elements([1, 2])) &&
+        on_demand(move state, 1) is .Stop && actors4blood.System.run_ready(mut sys) is .Some(_) &&
+        tape_is(tape, [
+            Downstream.Element { value: 1 }, Downstream.Element { value: 2 },
+            Downstream.Failed { error: .StageFailed },
+        ]) && released_is(released, [])
+}
+
+priv fn refused_failed_is_retried(
+    mut sys: actors4blood.System, sub: actors4blood.Ref<Downstream<u64>>, tape: u64, released: u64,
+) -> bool {
+    match move on_demand(stage_pump(sub, [1, 2, 3], .FailAtThree, released), 5) {
+        .Continue { state } => state.rest.is_empty() && retry_failed(mut sys, move state, tape, released),
+        .Stop => false,
+    }
+}
+
+test "Identity emits each element unchanged" {
+    assert Stage.apply(Identity { }, 7u64) == .Emit { value: 7 }
+}
+
+test "a map stage, a filter stage and a failing stage give the Step of the element" {
+    assert test_step(.Double, 4) == .Emit { value: 8 }
+    assert test_step(.Odd, 3) == .Emit { value: 3 }
+    assert test_step(.Odd, 4) == .Skip
+    assert test_step(.FailAtThree, 3) == .Fail
+    assert test_step(.FailAtThree, 2) == .Emit { value: 2 }
+}
+
+test "a refused mapped element stays with the pump and goes out first at the next demand" {
+    provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } {
+        assert on_stage(StreamConfig { capacity: 2 }, refused_mapped_stays_with_pump)
+    }
+}
+
+test "a Failed that the full buffer refuses stays to send and the pump keeps the failed status" {
+    provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } {
+        assert on_stage(StreamConfig { capacity: 1 }, refused_failed_is_retried)
+    }
 }

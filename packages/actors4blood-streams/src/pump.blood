@@ -1,12 +1,15 @@
 namespace actors4blood_streams
 
+@derive(Copy, Eq)
+priv enum PumpStatus { Open, Failed }
+
 priv struct Pump<A: std.Storable, B: std.Storable, S: std.Storable> {
     rest: Vec<A>,
     held: Option<B>,
     sink: actors4blood.Ref<Downstream<B>>,
     stage: S,
     credit: u64,
-    failed: bool,
+    status: PumpStatus,
 }
 
 priv fn buffer_places(config: StreamConfig) -> u64 { config.capacity + 1 }
@@ -16,7 +19,7 @@ priv fn pump_of<A: std.Storable, B: std.Storable, S: Stage<A, B> + std.Storable>
 ) -> Pump<A, B, S> {
     let Source { items } = move source
     items.reverse()
-    Pump { rest: items, held: .None, sink, stage, credit: 0, failed: false }
+    Pump { rest: items, held: .None, sink, stage, credit: 0, status: .Open }
 }
 
 priv fn drained<A: std.Storable, B: std.Storable, S: std.Storable>(p: Pump<A, B, S>) -> bool {
@@ -42,7 +45,7 @@ priv fn stage_next<A: std.Storable, B: std.Storable, S: Stage<A, B> + std.Storab
     match Stage.apply(p.stage, move a) {
         .Emit { value } => send(mut p, move value),
         .Skip => (),
-        .Fail => { p.failed = true },
+        .Fail => { p.status = .Failed },
     }
 }
 
@@ -54,16 +57,14 @@ priv fn advance<A: std.Storable, B: std.Storable, S: Stage<A, B> + std.Storable>
 }
 
 priv fn emit<A: std.Storable, B: std.Storable, S: Stage<A, B> + std.Storable>(mut p: Pump<A, B, S>) -> () {
-    while p.credit > 0 && !p.failed && !drained(p) { advance(mut p) }
-}
-
-priv fn release_one<A: std.Storable, B: std.Storable, S: Stage<A, B> + std.Storable>(mut p: Pump<A, B, S>) -> () {
-    let .Ok(a) = try p.rest.pop() else { return }
-    Stage.release(p.stage, move a)
+    while p.credit > 0 && p.status is .Open && !drained(p) { advance(mut p) }
 }
 
 priv fn release_rest<A: std.Storable, B: std.Storable, S: Stage<A, B> + std.Storable>(mut p: Pump<A, B, S>) -> () {
-    while !p.rest.is_empty() { release_one(mut p) }
+    while !p.rest.is_empty() {
+        let .Ok(a) = try p.rest.pop() else { break }
+        Stage.release(p.stage, move a)
+    }
 }
 
 priv fn conclude<A: std.Storable, B: std.Storable, S: std.Storable>(
@@ -75,7 +76,7 @@ priv fn conclude<A: std.Storable, B: std.Storable, S: std.Storable>(
 priv fn settle<A: std.Storable, B: std.Storable, S: Stage<A, B> + std.Storable>(
     move p: Pump<A, B, S>,
 ) -> actors4blood.Next<Pump<A, B, S>> {
-    if p.failed {
+    if p.status is .Failed {
         release_rest(mut p)
         conclude(move p, Downstream.Failed { error: .StageFailed })
     } else if drained(p) {

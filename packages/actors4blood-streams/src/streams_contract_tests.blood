@@ -180,6 +180,7 @@ test "contract STR-15: a stage uses one unit of demand for each element that it 
     provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } {
         assert on_stage(StreamConfig { capacity: 2 }, stage_holds_source)
         assert on_stage(StreamConfig { capacity: 2 }, skip_costs_no_demand)
+        assert on_stage(StreamConfig { capacity: 2 }, refused_mapped_stays_with_pump)
     }
 }
 
