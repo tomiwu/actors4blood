@@ -47,7 +47,10 @@
 
 import * as sandcastle from "@ai-hero/sandcastle";
 import { podman } from "@ai-hero/sandcastle/sandboxes/podman";
-import { execFileSync, spawnSync } from "node:child_process";
+import {
+  execFileSync as nativeExecFileSync,
+  spawnSync as nativeSpawnSync,
+} from "node:child_process";
 import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -55,6 +58,11 @@ import {
   availableCursorModels,
   cached,
   classifyAgentRun,
+  chooseResumeBranch,
+  isRetryableCommand,
+  issueBranchTime,
+  retrySync,
+  type BranchCandidate,
   type RunKind,
   cursorReviewCandidates,
   effortFor,
@@ -634,28 +642,60 @@ const hooks = {
   },
 };
 
+// All host git and gh commands use these wrappers. Local git commands run one time.
+function networkWait(cmd: string, args: readonly string[]) {
+  return (ms: number, error: string) => {
+    console.log(
+      redact(
+        "Transient network error in " + cmd + " " + args.slice(0, 2).join(" ") +
+        ". Retry in " + ms / 1000 + " s: " + error.trim().split("\n")[0],
+      ),
+    );
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+  };
+}
+
+const spawnSync = ((cmd: string, args: readonly string[] = [], options: any = {}) => {
+  if (!isRetryableCommand(cmd, args)) return (nativeSpawnSync as any)(cmd, args, options);
+  const inherit = options?.stdio === "inherit";
+  const opts = inherit ? { ...options, stdio: ["inherit", "inherit", "pipe"] } : options;
+  const result = retrySync(
+    () => (nativeSpawnSync as any)(cmd, args, opts),
+    (r: any) =>
+      r.status === 0
+        ? undefined
+        : [r.stderr ? String(r.stderr) : "", r.error ? String(r.error.code ?? r.error) : ""]
+            .filter(Boolean)
+            .join("\n"),
+    networkWait(cmd, args),
+  );
+  if (inherit && result.stderr) process.stderr.write(redact(String(result.stderr)));
+  return result;
+}) as typeof nativeSpawnSync;
+
 function sh(cmd: string, args: string[]): string {
-  for (let attempt = 0; ; attempt++) {
+  const run = () => {
     try {
-      return execFileSync(cmd, args, {
+      const value = nativeExecFileSync(cmd, args, {
         encoding: "utf8",
         stdio: ["ignore", "pipe", "pipe"],
         maxBuffer: 64 * 1024 * 1024,
       }).trim();
+      return { ok: true as const, value, error: "" };
     } catch (e) {
-      const err = e as { stderr?: string | Buffer };
-      const stderr = `${err.stderr ?? ""}`;
-      const transient = /HTTP 5\d\d|HTTP 429|rate limit|timed out|timeout|connection reset|ECONNRESET|EOF|temporarily unavailable/i.test(stderr);
-      if (cmd === "gh" && transient && attempt < 4) {
-        const delay = 1000 * 2 ** attempt;
-        console.log(`Transient GitHub error. Retry in ${delay} ms.`);
-        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delay);
-        continue;
-      }
-      if (stderr) console.error(redact(stderr.trim()));
-      throw new Error(redact(`${cmd} ${args.slice(0, 2).join(" ")} failed: ${stderr.trim() || "unknown error"}`));
+      const err = e as { stderr?: string | Buffer; code?: string };
+      const error = [String(err.stderr ?? ""), typeof err.code === "string" ? err.code : ""]
+        .filter(Boolean)
+        .join("\n");
+      return { ok: false as const, value: "", error };
     }
-  }
+  };
+  const result = isRetryableCommand(cmd, args)
+    ? retrySync(run, (r) => (r.ok ? undefined : r.error), networkWait(cmd, args))
+    : run();
+  if (result.ok) return result.value;
+  if (result.error) console.error(redact(result.error.trim()));
+  throw new Error(redact(cmd + " " + args.slice(0, 2).join(" ") + " failed: " + (result.error.trim() || "unknown error")));
 }
 
 interface Issue {
@@ -1168,7 +1208,7 @@ async function refreshPr(url: string, branch: string, issueNumber: number): Prom
   }
   console.log(`${url} has a conflict with ${BASE_BRANCH} (state ${st}). Merge in a sandbox.`);
   const args = { PROJECT, ISSUE: String(issueNumber), BRANCH: branch };
-  spawnSync("git", ["fetch", "origin", branch]);
+  sh("git", ["fetch", "origin", branch]);
   spawnSync("git", ["branch", "-f", branch, `origin/${branch}`]);
   const box = await sandcastle.createSandbox({
     branch,
@@ -1303,7 +1343,7 @@ async function waitCiWithFixes(
     }
     if (attempt === MAX_FIX_ATTEMPTS) break;
     console.log(`CI failed for ${url}. Fixer attempt ${attempt + 1}.`);
-    spawnSync("git", ["fetch", "origin", branch]);
+    sh("git", ["fetch", "origin", branch]);
     spawnSync("git", ["branch", "-f", branch, `origin/${branch}`]);
     const fixBox = await sandcastle.createSandbox({
       branch,
@@ -1338,6 +1378,89 @@ async function giveUp(issueNumber: number, text: string, pr?: string) {
     stdio: "inherit",
   });
   await postEvent("ci_failed", { issue: issueNumber, ...(pr ? { pr } : {}) });
+}
+
+const isAncestor = (a: string, b: string): boolean =>
+  spawnSync("git", ["merge-base", "--is-ancestor", a, b]).status === 0;
+
+function findResumeBranch(issueNumber: number): BranchCandidate | undefined {
+  const base = "origin/" + BASE_BRANCH;
+  const candidates: BranchCandidate[] = [];
+  const add = (name: string, sha: string, location: "local" | "remote") => {
+    if (issueBranchTime(issueNumber, name) === undefined) return;
+    const count = Number(sh("git", ["rev-list", "--count", base + ".." + sha]));
+    // A branch without a file change is not work to resume.
+    const changed =
+      count > 0 &&
+      spawnSync("git", ["diff", "--quiet", base + "..." + sha]).status === 1;
+    candidates.push({ name, sha, location, ahead: count > 0 && changed ? count : 0 });
+  };
+  const local = sh("git", [
+    "for-each-ref",
+    "--format=%(refname:short) %(objectname)",
+    "refs/heads/sandcastle/",
+  ]);
+  for (const line of local.split("\n").filter(Boolean)) {
+    const [name, sha] = line.split(" ");
+    add(name, sha, "local");
+  }
+  // Ask the remote directly. Remote-tracking refs can remain after a branch is deleted.
+  const remote = sh("git", [
+    "ls-remote",
+    "--heads",
+    "origin",
+    "refs/heads/sandcastle/issue-" + issueNumber + "-*",
+  ]);
+  for (const line of remote.split("\n").filter(Boolean)) {
+    const [sha, ref] = line.split(/\s+/);
+    const name = ref.replace(/^refs\/heads\//, "");
+    if (issueBranchTime(issueNumber, name) === undefined) continue;
+    if (spawnSync("git", ["cat-file", "-e", sha + "^{commit}"]).status !== 0)
+      sh("git", ["fetch", "origin", "+refs/heads/" + name + ":refs/remotes/origin/" + name]);
+    if (spawnSync("git", ["cat-file", "-e", sha + "^{commit}"]).status !== 0)
+      throw new Error("Cannot read the remote branch " + name + ".");
+    add(name, sha, "remote");
+  }
+  if (!candidates.some((c) => c.ahead > 0)) return undefined;
+  // Do not resume a branch whose PR is closed or merged.
+  const closed: { headRefName: string }[] = JSON.parse(
+    sh("gh", ["pr", "list", "--state", "closed", "--limit", "1000", "--json", "headRefName"]),
+  );
+  const closedNames = new Set(closed.map((c) => c.headRefName));
+  const chosen = chooseResumeBranch(
+    issueNumber,
+    candidates.filter((c) => !closedNames.has(c.name)),
+    isAncestor,
+  );
+  if (chosen) {
+    for (const c of candidates.filter((c) => c.name === chosen.name && c.sha !== chosen.sha)) {
+      if (!isAncestor(c.sha, chosen.sha))
+        throw new Error("The local and remote copies of " + chosen.name + " have diverged. Both copies are kept.");
+    }
+  }
+  return chosen;
+}
+
+function prepareResumeBranch(resume: BranchCandidate): void {
+  const ref = "refs/heads/" + resume.name;
+  const local = spawnSync("git", ["rev-parse", "--verify", "--quiet", ref], { encoding: "utf8" });
+  if (local.status !== 0) {
+    sh("git", ["branch", resume.name, resume.sha]);
+    return;
+  }
+  const current = local.stdout.trim();
+  if (current === resume.sha) return;
+  if (!isAncestor(current, resume.sha))
+    throw new Error("Cannot fast-forward " + resume.name + " to the remote branch.");
+  let worktree: string | undefined;
+  for (const block of sh("git", ["worktree", "list", "--porcelain"]).split("\n\n")) {
+    const lines = block.split("\n");
+    if (lines.includes("branch " + ref)) {
+      worktree = lines.find((l) => l.startsWith("worktree "))?.slice("worktree ".length);
+    }
+  }
+  if (worktree) sh("git", ["-C", worktree, "merge", "--ff-only", resume.sha]);
+  else sh("git", ["update-ref", ref, resume.sha, current]);
 }
 
 async function mainLoop(): Promise<void> {
@@ -1412,8 +1535,10 @@ async function mainLoop(): Promise<void> {
     ).find((p: { headRefName: string }) =>
       p.headRefName.startsWith(`sandcastle/issue-${issue.number}-`),
     );
+    const resumed = existing ? undefined : findResumeBranch(issue.number);
+    if (resumed) prepareResumeBranch(resumed);
     const branch: string =
-      existing?.headRefName ?? `sandcastle/issue-${issue.number}-${Date.now()}`;
+      existing?.headRefName ?? resumed?.name ?? `sandcastle/issue-${issue.number}-${Date.now()}`;
     const args = { PROJECT, ISSUE: String(issue.number), BRANCH: branch };
 
     if (existing) {
@@ -1444,13 +1569,24 @@ async function mainLoop(): Promise<void> {
       hooks,
     });
     try {
-      const implement = await runPhase(sandbox, {
-        name: "implementer",
-        maxIterations: 1,
-        promptFile: "./.sandcastle/implement-prompt.md",
-        promptArgs: args,
-      });
-      commits = implement.commits.length;
+      if (resumed) {
+        console.log("Resume branch " + branch + " for #" + issue.number + ". Start with the reviewer.");
+        const dirty = await sandbox.exec("git status --porcelain --untracked-files=all -- . ':(exclude).sandcastle/context'");
+        if (dirty.stdout.trim()) {
+          await sandbox.exec(
+            "git add -A -- . ':(exclude).sandcastle/context' && git -c user.name='Sandcastle loop' -c user.email=sandcastle@localhost commit -q -m 'RALPH: #" + issue.number + " Commit the remaining work'",
+          );
+        }
+        commits = resumed.ahead;
+      } else {
+        const implement = await runPhase(sandbox, {
+          name: "implementer",
+          maxIterations: 1,
+          promptFile: "./.sandcastle/implement-prompt.md",
+          promptArgs: args,
+        });
+        commits = implement.commits.length;
+      }
       if (commits) {
         await runPhase(sandbox, {
           name: "reviewer",
@@ -1513,18 +1649,34 @@ async function mainLoop(): Promise<void> {
     }
 
     sh("git", ["push", "-f", "origin", branch]);
-    const url = sh("gh", [
-      "pr",
-      "create",
-      "--base",
-      BASE_BRANCH,
-      "--head",
-      branch,
-      "--title",
-      `#${issue.number}: ${issue.title}`,
-      "--body",
-      `Closes #${issue.number}. This PR implements #${issue.number}.\n\n${withVerification(sh("git", ["log", "--reverse", "--format=%B", `origin/${BASE_BRANCH}..${branch}`]))}\n\nThe local checks pass: ${CHECK_NAMES}.\n\n${AUTO_MERGE ? "The loop squash-merges this PR when all required checks are green (owner rule, 2026-12-06)." : "The loop does not merge. The owner gives the OK."}\n\nCloses #${issue.number}`,
-    ]);
+    const findPr = (): string | undefined => {
+      const prs: { url: string; headRefName: string }[] = JSON.parse(
+        sh("gh", ["pr", "list", "--state", "open", "--json", "url,headRefName"]),
+      );
+      return prs.find((p) => p.headRefName === branch)?.url;
+    };
+    let url = findPr();
+    if (!url) {
+      try {
+        url = sh("gh", [
+          "pr",
+          "create",
+          "--base",
+          BASE_BRANCH,
+          "--head",
+          branch,
+          "--title",
+          `#${issue.number}: ${issue.title}`,
+          "--body",
+          `Closes #${issue.number}. This PR implements #${issue.number}.\n\n${withVerification(sh("git", ["log", "--reverse", "--format=%B", `origin/${BASE_BRANCH}..${branch}`]))}\n\nThe local checks pass: ${CHECK_NAMES}.\n\n${AUTO_MERGE ? "The loop squash-merges this PR when all required checks are green (owner rule, 2026-12-06)." : "The loop does not merge. The owner gives the OK."}\n\nCloses #${issue.number}`,
+        ]);
+      } catch (e) {
+        // The first request can create the PR even when the response is lost.
+        url = findPr();
+        if (!url) throw e;
+      }
+    }
+    if (!url) throw new Error("No PR for branch " + branch + ".");
     console.log(`Opened ${url}.`);
     await postEvent("pr_opened", { issue: issue.number, pr: url });
     if (await waitCiWithFixes(url, branch, issue.number)) {

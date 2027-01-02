@@ -426,6 +426,114 @@ check(
   );
 }
 
+{
+  const policy: Record<string, any> = await import("./loop-policy.mts");
+  const source = readFileSync(join(import.meta.dirname, "main.mts"), "utf8");
+  const transient = (text: string): boolean =>
+    typeof policy.isTransientNetworkError === "function" && policy.isTransientNetworkError(text);
+  const exact =
+    "Loop crashed: Error: git fetch origin failed: fatal: unable to access 'https://github.com/tomiwu/actors4blood.git/': Error in the HTTP2 framing layer";
+  check("retry: HTTP2 framing error of issue #11 is transient", transient(exact));
+  for (const text of [
+    "fatal: unable to access 'https://github.com/tomiwu/actors4blood.git/': Error in the HTTP2 framing layer",
+    "Recv failure: Connection reset by peer",
+    "Operation timed out",
+    "fatal: Could not resolve host: github.com",
+    "HTTP 502: Bad Gateway (https://api.github.com/graphql)",
+    "error: RPC failed; HTTP 503",
+    "fatal: unable to access 'https://github.com/tomiwu/actors4blood.git/': Failed to connect",
+    "fatal: unable to access 'https://github.com/tomiwu/actors4blood.git/': The requested URL returned error: 500",
+    "HTTP 502",
+  ])
+    check("retry: transient: " + text, transient(text));
+  for (const text of [
+    "HTTP 401: Bad credentials",
+    "HTTP 403: Resource not accessible by personal access token",
+    "fatal: unable to access 'https://github.com/tomiwu/actors4blood.git/': The requested URL returned error: 403",
+    "fatal: unable to access 'https://github.com/tomiwu/actors4blood.git/': The requested URL returned error: 401",
+    "fatal: unable to access 'https://github.com/tomiwu/actors4blood.git/': The requested URL returned error: 404",
+    "fatal: Authentication failed for 'https://github.com/tomiwu/actors4blood.git/'",
+    "X Pull request #31 is not mergeable: the merge commit cannot be cleanly created.",
+    "CONFLICT (content): Merge conflict in README.md",
+    " ! [rejected] branch -> branch (non-fast-forward)",
+    "remote: Repository not found.",
+  ])
+    check("retry: permanent: " + text, !transient(text));
+
+  if (typeof policy.retrySync === "function" && typeof policy.isRetryableCommand === "function") {
+    const delays: number[] = [];
+    let calls = 0;
+    const result = policy.retrySync(
+      () => { calls++; return { status: 1, stderr: exact }; },
+      (r: { status: number; stderr: string }) => r.status === 0 ? undefined : r.stderr,
+      (ms: number) => delays.push(ms),
+    );
+    check("retry: five tries, then return the last failure", calls === 5 && result.status === 1);
+    check(
+      "retry: exponential backoff from 10 s to at most 3 min",
+      delays.length === 4 && delays[0] === 10000 && delays.every((d, i) => d <= 180000 && (i === 0 || d > delays[i - 1])),
+      delays.join(","),
+    );
+    let okCalls = 0;
+    const ok = policy.retrySync(
+      () => ({ status: ++okCalls < 3 ? 1 : 0, stderr: exact }),
+      (r: { status: number; stderr: string }) => r.status === 0 ? undefined : r.stderr,
+      () => {},
+    );
+    check("retry: stop after success", ok.status === 0 && okCalls === 3);
+    let authCalls = 0;
+    policy.retrySync(
+      () => { authCalls++; return { status: 1, stderr: "HTTP 401: Bad credentials" }; },
+      (r: { status: number; stderr: string }) => r.stderr,
+      () => {},
+    );
+    check("retry: authentication error runs one time", authCalls === 1);
+    for (const c of ["fetch", "push", "ls-remote", "pull"])
+      check("retry: git " + c, policy.isRetryableCommand("git", ["-C", "/tmp/x", c, "origin"]));
+    check("retry: gh", policy.isRetryableCommand("gh", ["pr", "list"]));
+    check("retry: local git merge does not retry", !policy.isRetryableCommand("git", ["merge", "origin/main"]));
+  } else check("retry: retry runner exists", false);
+
+  const imports = source.match(/import\s*\{([^}]*)\}\s*from\s*"node:child_process";/g) ?? [];
+  const direct = imports.some((i) => /(?<![\w])(?:spawnSync|execFileSync|execSync|execFile)\s*(?:,|\})/.test(
+    i.replace(/from.*/, "").replace("import", "")
+  ));
+  check("retry: main has no unwrapped child process import", imports.length > 0 && !direct, imports.join(" "));
+  const rawUses = (source.match(/\b(?:nativeSpawnSync|nativeExecFileSync)\b/g) ?? []).length;
+  check(
+    "retry: each network command uses a common wrapper",
+    (source.match(/retrySync\(/g) ?? []).length === 2 && rawUses === 6,
+    "raw uses: " + rawUses,
+  );
+
+  type B = { name: string; sha: string; location: "local" | "remote"; ahead: number };
+  const b = (n: string, location: "local" | "remote", ahead: number, sha = n): B =>
+    ({ name: "sandcastle/issue-" + n, sha, location, ahead });
+  const choose = (issue: number, list: B[]) =>
+    typeof policy.chooseResumeBranch === "function" ? policy.chooseResumeBranch(issue, list, () => false) : undefined;
+  const list = [
+    b("11-1798858557468", "local", 2),
+    b("11-1798867677573", "local", 0),
+    b("11-1798850000000", "remote", 3),
+    b("110-1798999999999", "remote", 4),
+    b("1-1798999999999", "local", 4),
+  ];
+  check("resume: skip a newer branch without commits", choose(11, list)?.name === "sandcastle/issue-11-1798858557468");
+  const withRemote = [...list, b("11-1798860000000", "remote", 1)];
+  check("resume: choose the newest branch with commits", choose(11, withRemote)?.name === "sandcastle/issue-11-1798860000000");
+  check("resume: no branch with commits", choose(11, [b("11-1798867677573", "local", 0)]) === undefined);
+  const same = [
+    b("11-1798858557468", "local", 0, "old"),
+    b("11-1798858557468", "remote", 2, "new"),
+  ];
+  check("resume: use the remote copy when only it has commits", choose(11, same)?.sha === "new");
+  check(
+    "resume: main resumes a branch before it creates a new branch",
+    /const resumed = existing \? undefined : findResumeBranch\(issue\.number\)/.test(source) &&
+      source.includes("resumed?.name"),
+  );
+}
+
 const t0 = Date.now();
 await sleepUntil(t0 + 120, 20);
 check("sleepUntil: wall-clock deadline reached", Date.now() - t0 >= 120);

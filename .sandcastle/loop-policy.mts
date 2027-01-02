@@ -411,3 +411,84 @@ export function classifyAgentRun(
   if (fromLog) return fromLog;
   return { kind: thrown ? "error" : "none", line: "" };
 }
+
+// ---------- Retry transient git and GitHub network errors ----------
+const PERMANENT_NETWORK_ERROR = /HTTP(?:\/[\d.]+)?[\s:]+(?:401|403|404)\b|returned error:\s*(?:401|403|404)\b|bad credentials|authentication failed|could not read (?:username|password)|permission denied|permission to .* denied|resource not accessible|repository not found|access denied|write access to repository not granted|merge conflict|\bCONFLICT \(|not mergeable|merge commit cannot be cleanly created|\[rejected\]|\[remote rejected\]|non-fast-forward|protected branch|head branch was modified/i;
+const TRANSIENT_NETWORK_ERROR = /HTTP2? framing layer|HTTP\/2 stream|connection reset|ECONNRESET|ECONNREFUSED|ECONNABORTED|ETIMEDOUT|EAI_AGAIN|EPIPE|timed out|\btimeout\b|could not resolve host|temporary failure in name resolution|unable to access|(?:HTTP(?:\/[\d.]+)?[\s:]+|returned error:\s*|status(?: code)?:?\s*)5\d\d\b|internal server error|bad gateway|service unavailable|gateway time-?out|temporarily unavailable|\bEOF\b|broken pipe|remote end hung up unexpectedly|failed to connect|network is unreachable|connection refused|TLS handshake|unexpected disconnect/i;
+
+export function isTransientNetworkError(text: string): boolean {
+  // The previous retry code also retried rate limits. GitHub can report these as HTTP 403.
+  if (/HTTP 429|\brate limit(?:ed| exceeded)?\b/i.test(text) && !/bad credentials/i.test(text))
+    return true;
+  if (PERMANENT_NETWORK_ERROR.test(text)) return false;
+  return TRANSIENT_NETWORK_ERROR.test(text);
+}
+
+export function isRetryableCommand(cmd: string, args: readonly string[]): boolean {
+  if (cmd === "gh") return true;
+  // The branch protection script only reads GitHub data and applies the same settings.
+  if (cmd === "bash" && args.length === 1 && args[0] === "scripts/protect-main.sh") return true;
+  if (cmd !== "git") return false;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (["-C", "-c", "--git-dir", "--work-tree"].includes(a)) {
+      i++;
+      continue;
+    }
+    if (a.startsWith("-")) continue;
+    return ["fetch", "push", "ls-remote", "pull"].includes(a);
+  }
+  return false;
+}
+
+export const NETWORK_TRIES = 5;
+export function retryDelayMs(retry: number): number {
+  return Math.min(10_000 * 3 ** retry, 180_000);
+}
+
+export function retrySync<T>(
+  run: () => T,
+  errorOf: (result: T) => string | undefined,
+  wait: (ms: number, error: string) => void,
+): T {
+  for (let attempt = 1; ; attempt++) {
+    const result = run();
+    const error = errorOf(result);
+    if (error === undefined || attempt >= NETWORK_TRIES || !isTransientNetworkError(error))
+      return result;
+    wait(retryDelayMs(attempt - 1), error);
+  }
+}
+
+// ---------- Resume work of an issue when no PR is open ----------
+export interface BranchCandidate {
+  name: string;
+  sha: string;
+  location: "local" | "remote";
+  ahead: number;
+}
+
+export function issueBranchTime(issue: number, name: string): number | undefined {
+  const prefix = "sandcastle/issue-" + issue + "-";
+  if (!name.startsWith(prefix)) return undefined;
+  const rest = name.slice(prefix.length);
+  return /^\d+$/.test(rest) ? Number(rest) : undefined;
+}
+
+export function chooseResumeBranch(
+  issue: number,
+  branches: BranchCandidate[],
+  isAncestor: (ancestor: string, descendant: string) => boolean,
+): BranchCandidate | undefined {
+  const sorted = branches
+    .filter((b) => b.ahead > 0 && issueBranchTime(issue, b.name) !== undefined)
+    .sort((a, b) => issueBranchTime(issue, b.name)! - issueBranchTime(issue, a.name)!);
+  const newest = sorted[0];
+  if (!newest) return undefined;
+  const same = sorted.filter((b) => b.name === newest.name);
+  const local = same.find((b) => b.location === "local");
+  const remote = same.find((b) => b.location === "remote");
+  if (local && remote)
+    return local.sha !== remote.sha && isAncestor(local.sha, remote.sha) ? remote : local;
+  return local ?? remote;
+}
