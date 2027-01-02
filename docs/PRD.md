@@ -120,6 +120,10 @@ GATE=github. GitHub Actions runs the jobs, and branch protection on main require
 - Reviewer order: `grok-5-high` when available, else `grok-4.7-high`.
 - No agent uses Composer (any version) or a `-fast` model variant. The fallback author chain does not use Grok models.
 
+### Network errors and branch resume
+- Git network commands (fetch, push, ls-remote, pull) and GitHub API calls have up to 5 tries for transient errors. The waits are 10, 30, 90 and 180 seconds. Authentication errors and merge conflicts are not retried.
+- After a restart, the loop resumes an open PR. If no PR is open, it resumes the newest local or pushed branch of the same issue that has commits ahead of main. It starts with the reviewer and runs all checks before it opens the PR.
+
 ## 5. Limits
 
 - Blood 0.0.x is pre-alpha. The API can change between releases.
