@@ -245,10 +245,25 @@ def check_stub_markers(texts):
     return errors
 
 
+def check_agent_undelivered(texts):
+    """AGT-8 must test a send to a stopped agent and a send to a full mailbox, not only an unknown name."""
+    files = source_files(texts, "packages/actors4blood-agents")
+    tests = "\n".join(t for p, t in files.items() if p.endswith("_tests.blood"))
+    if not tests or PENDING.search(tests):
+        return []
+    errors = []
+    if "undelivered_from_stopped" not in tests:
+        errors.append("packages/actors4blood-agents: AGT-8 must test a send to a stopped agent")
+    if "undelivered_from_full" not in tests:
+        errors.append("packages/actors4blood-agents: AGT-8 must test a send to a full mailbox")
+    return errors
+
+
 def check(texts):
     if "docs/contracts.md" not in texts:
         return ["docs/contracts.md: is missing"]
-    return check_signatures(texts) + check_adr(texts) + check_tests(texts) + check_stub_markers(texts)
+    return (check_signatures(texts) + check_adr(texts) + check_tests(texts)
+            + check_stub_markers(texts) + check_agent_undelivered(texts))
 
 
 if __name__ == "__main__":

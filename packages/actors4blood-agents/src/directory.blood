@@ -31,7 +31,10 @@ priv fn table_tap<M>() -> u64 {
 pub fn Directory.new<M>() -> Directory<M> { Directory { tap: table_tap<M>(), last: .None } }
 
 pub fn Directory.lookup<M>(d: Directory<M>, name: str) -> Option<actors4blood.Ref<Envelope<M>>> {
-    with_cell<Vec<Entry<M>>, Option<actors4blood.Ref<Envelope<M>>>>(d.tap, { mut t => t.find({ e => e.name == name }).map({ move e => e.target }) }) ?? .None
+    let found = with_cell<Vec<Entry<M>>, Option<actors4blood.Ref<Envelope<M>>>>(
+        d.tap, { mut t => t.find({ e => e.name == name }).map({ move e => e.target }) },
+    )
+    found ?? .None
 }
 
 priv fn enroll<M>(d: Directory<M>, name: str, target: actors4blood.Ref<Envelope<M>>) -> bool {

@@ -37,7 +37,9 @@ priv fn post<M: std.Portable + std.Storable>(dir: Directory<M>, from: str, move 
     }
 }
 
-priv fn post_all<M: std.Portable + std.Storable>(dir: Directory<M>, from: str, move send: Vec<Outgoing<M>>) -> Vec<Input<M>> {
+priv fn post_all<M: std.Portable + std.Storable>(
+    dir: Directory<M>, from: str, move send: Vec<Outgoing<M>>,
+) -> Vec<Input<M>> {
     let bounced: Vec<Input<M>> = []
     Vec.drain_with(move send) { move out =>
         if move post<M>(dir, from, move out) is .Some(input) { bounced.push(move input) }
@@ -98,7 +100,9 @@ priv fn lose_held<S: Behavior<M>, M>(move h: Hull<S, M>) -> () {
     lose_inputs<S, M>(move held)
 }
 
-priv fn settle<M: std.Portable + std.Storable>(move reply: Option<actors4blood.Reply<M>>, move answer: Option<M>) -> () {
+priv fn settle<M: std.Portable + std.Storable>(
+    move reply: Option<actors4blood.Reply<M>>, move answer: Option<M>,
+) -> () {
     match move reply {
         .Some(r) => match move answer {
             .Some(a) => { let _ = actors4blood.Reply.send(move r, move a) },
@@ -155,7 +159,11 @@ priv fn turn<S: Behavior<M> + std.Portable + std.Storable, M: std.Portable + std
     move h: Hull<S, M>, move env: Envelope<M>,
 ) -> Result<actors4blood.Next<Hull<S, M>>, actors4blood.ActorError> {
     let (message, reply) = open(move env)
-    if h.turns >= h.budget { exhausted(move h, move message, move reply) } else { run_turn(move h, move message, move reply) }
+    if h.turns >= h.budget {
+        exhausted(move h, move message, move reply)
+    } else {
+        run_turn(move h, move message, move reply)
+    }
 }
 
 priv fn reject<S: Behavior<M>, M: std.Portable + std.Storable>(move env: Envelope<M>) -> () {
@@ -164,7 +172,9 @@ priv fn reject<S: Behavior<M>, M: std.Portable + std.Storable>(move env: Envelop
     Behavior.lost<S>(body_of(move message))
 }
 
-priv fn notify<S: Behavior<M>, M: std.Portable + std.Storable>(move notice: actors4blood.StopNotice) -> Option<Envelope<M>> {
+priv fn notify<S: Behavior<M>, M: std.Portable + std.Storable>(
+    move notice: actors4blood.StopNotice,
+) -> Option<Envelope<M>> {
     Behavior.stopped<S>(notice).map({ move body => Envelope.Tell { from: "", body } })
 }
 
@@ -172,10 +182,15 @@ priv fn no_state<S, M>() -> Result<Hull<S, M>, actors4blood.ActorError> {
     .Err(actors4blood.ActorError { reason: "an agent gets its state from spawn_with" })
 }
 
-priv fn hull_spec<S: Behavior<M> + std.Portable + std.Storable, M: std.Portable + std.Storable>(move role: str) -> actors4blood.ActorSpec<Hull<S, M>, Envelope<M>> {
-    actors4blood.ActorSpec { on_stopped: { move n => notify<S, M>(move n) }, ..actors4blood.ActorSpec.new(move role, no_state<S, M>, turn<S, M>, reject<S, M>) }
+priv fn hull_spec<S: Behavior<M> + std.Portable + std.Storable, M: std.Portable + std.Storable>(
+    move role: str,
+) -> actors4blood.ActorSpec<Hull<S, M>, Envelope<M>> {
+    let spec = actors4blood.ActorSpec.new(move role, no_state<S, M>, turn<S, M>, reject<S, M>)
+    actors4blood.ActorSpec { on_stopped: { move n => notify<S, M>(move n) }, ..spec }
 }
 
-priv fn run_agent<S: Behavior<M> + std.Portable + std.Storable, M: std.Portable + std.Storable>(a: actors4blood.Activation) -> actors4blood.Outcome {
+priv fn run_agent<S: Behavior<M> + std.Portable + std.Storable, M: std.Portable + std.Storable>(
+    a: actors4blood.Activation,
+) -> actors4blood.Outcome {
     a.run(hull_spec<S, M>("agent"))
 }

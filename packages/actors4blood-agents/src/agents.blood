@@ -18,7 +18,9 @@ pub fn Agent.spawn<S: Behavior<M> + std.Portable + std.Storable, M: std.Portable
 ) -> actors4blood.Ref<Envelope<M>> needs { actors4blood.EventSink } fails { AgentError } {
     if spec.budget.max_turns == 0 { fail AgentError.ZeroBudget }
     if Directory.lookup<M>(d, spec.name) is .Some(_) { fail AgentError.DuplicateName }
-    let hull = Hull { name: spec.name.clone(), budget: spec.budget.max_turns, turns: 0, dir: d, inner: spec.state, held: [] }
+    let hull = Hull {
+        name: spec.name.clone(), budget: spec.budget.max_turns, turns: 0, dir: d, inner: spec.state, held: [],
+    }
     let target = match try actors4blood.System.spawn_with(mut sys, hull_spec<S, M>(spec.role), move hull) {
         .Ok(target) => target,
         .Err(error) => fail AgentError.Spawn { error },
@@ -51,7 +53,12 @@ pub fn Agent.ask<M: std.Portable + std.Storable>(
 ) -> Result<M, AgentFailure<M>> needs { std.tasks.Tasks } {
     let .Some(target) = Directory.lookup<M>(d, to) else { return .Err(.Unknown { body }) }
     let cell = std.hot.box_new<M>(move body)
-    match move actors4blood.Ref.ask<Envelope<M>, M>(target, { move reply => Envelope.Ask { from: from.clone(), body: std.hot.box_into_inner<M>(cell), reply } }, timeout_ms) {
+    let asked = actors4blood.Ref.ask<Envelope<M>, M>(
+        target,
+        { move reply => Envelope.Ask { from: from.clone(), body: std.hot.box_into_inner<M>(cell), reply } },
+        timeout_ms,
+    )
+    match move asked {
         .Ok(answer) => .Ok(answer),
         .Err(.NotSent { msg, reason }) => .Err(.Refused { body: envelope_body(move msg), reason }),
         .Err(.Unanswered { error }) => .Err(.Unanswered { error }),

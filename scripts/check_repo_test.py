@@ -320,6 +320,27 @@ class ContractsTest(unittest.TestCase):
             "    run_until_idle(mut sys)\n    EventLog.take()\n}\n")
         self.assertEqual(k.check_tests(texts), [])
 
+    def test_agt8_must_cover_stopped_and_full_delivery(self):
+        pending = {
+            "packages/actors4blood-agents/src/agents_contract_tests.blood":
+                'test "contract AGT-8: rule [pending]" { }\n',
+        }
+        self.assertEqual(k.check_agent_undelivered(pending), [])
+        unknown_only = {
+            "packages/actors4blood-agents/src/agents_contract_tests.blood":
+                'test "contract AGT-8: rule" { assert undelivered_comes_first() }\n',
+        }
+        self.assertEqual(len(k.check_agent_undelivered(unknown_only)), 2)
+        covered = {
+            "packages/actors4blood-agents/src/agents_contract_tests.blood":
+                "priv fn undelivered_from_stopped() -> bool { true }\n"
+                'test "contract AGT-8: rule" { assert undelivered_from_stopped() }\n',
+            "packages/actors4blood-agents/src/agents_tests.blood":
+                "priv fn undelivered_from_full() -> bool { true }\n"
+                'test "full" { assert undelivered_from_full() }\n',
+        }
+        self.assertEqual(k.check_agent_undelivered(covered), [])
+
     def test_a_real_contract_test_refuses_the_stub_marker(self):
         leftover = contract_texts()
         self.assertTrue(k.check_stub_markers(leftover))

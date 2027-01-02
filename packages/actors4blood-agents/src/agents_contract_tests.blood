@@ -4,7 +4,7 @@ namespace actors4blood_agents
 priv struct Msg { tap: u64, n: u64 }
 
 @derive(Copy, Eq, Show)
-priv enum Mode { Sum, Echo, Mute, Listen, Relay, Fork, Quit, Bounce, Watch, Fail }
+priv enum Mode { Sum, Echo, Mute, Listen, Relay, Fork, Quit, Bounce, Watch, Fail, Call, Answer }
 
 priv struct Bot { mode: Mode, friend: str, tap: u64, total: u64 }
 
@@ -50,6 +50,14 @@ priv fn react(move bot: Bot, from: str, m: Msg, asked: bool) -> Outcome<Bot, Msg
         .Bounce => {
             note(tap, m.n)
             outcome(move bot, [send_to(friend, tap, m.n + 1)], .None, .Stop)
+        },
+        .Call => {
+            bot.mode = .Listen
+            outcome(move bot, [send_to(friend, tap, m.n + 1)], .None, .Continue)
+        },
+        .Answer => {
+            note(tap, m.n)
+            outcome(move bot, [send_to(from, tap, m.n + 1)], .None, .Continue)
         },
     }
 }
@@ -191,6 +199,27 @@ priv fn stopping_agent_loses_held(mut sys: actors4blood.System) -> bool needs { 
     ok && sent && seen(book) == [3, 5004]
 }
 
+priv fn undelivered_from_stopped(mut sys: actors4blood.System) -> bool needs { actors4blood.EventSink } {
+    let d = Directory.new<Msg>()
+    let book = notebook()
+    let stopped = start(mut sys, d, bot("b", .Quit, "", notebook()))
+    let first = tell_msg(d, "b", 0, 1).is_ok()
+    drained(mut sys)
+    let ok = start(mut sys, d, bot("a", .Relay, "b", book))
+    let sent = [tell_msg(d, "a", book, n).is_ok() for n in [3u64, 9u64]]
+    drained(mut sys)
+    stopped && first && ok && sent.all({ s => s }) && seen(book) == [3, 1004, 9]
+}
+
+priv fn two_agents_exchange(mut sys: actors4blood.System) -> bool needs { actors4blood.EventSink } {
+    let d = Directory.new<Msg>()
+    let book = notebook()
+    let ok = start(mut sys, d, bot("a", .Call, "b", book)) && start(mut sys, d, bot("b", .Answer, "", book))
+    let sent = tell_msg(d, "a", book, 1).is_ok()
+    drained(mut sys)
+    ok && sent && seen(book) == [2, 301]
+}
+
 priv fn ask_at_stop_is_lost_once(mut sys: actors4blood.System) -> bool
     needs { std.tasks.Tasks, actors4blood.EventSink } {
     let d = Directory.new<Msg>()
@@ -318,6 +347,7 @@ test "contract AGT-8: a message that an agent cannot deliver comes back as Undel
     provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } {
         assert on_system(1, undelivered_comes_first)
         assert on_system(0, stopping_agent_loses_held)
+        assert on_system(1, undelivered_from_stopped)
     }
 }
 
