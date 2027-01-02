@@ -111,21 +111,40 @@ test "a source without elements completes at the first demand and stops the pump
     }
 }
 
-priv fn keeps_running(move next: actors4blood.Next<Pump<u64>>) -> bool {
-    match move next {
-        .Continue { state } => state.rest.is_empty(),
+priv fn retry_complete(mut sys: actors4blood.System, move state: Pump<u64>, tape: u64) -> bool {
+    actors4blood.System.run_ready(mut sys) is .Some(_) && tape_is(tape, elements([1, 2])) &&
+        on_demand(move state, 1) is .Stop && actors4blood.System.run_ready(mut sys) is .Some(_) &&
+        tape_is(tape, [Downstream.Element { value: 1 }, Downstream.Element { value: 2 }, Downstream.Complete])
+}
+
+priv fn refused_complete_is_retried(
+    mut sys: actors4blood.System, sub: actors4blood.Ref<Downstream<u64>>, tape: u64,
+) -> bool {
+    match move on_demand(pump_with_credit(sub, [1, 2], 0), 5) {
+        .Continue { state } => state.rest.is_empty() && retry_complete(mut sys, move state, tape),
         .Stop => false,
     }
 }
 
-priv fn refused_complete_is_retried(mut sys: actors4blood.System, sub: actors4blood.Ref<Downstream<u64>>, tape: u64) -> bool {
-    let full = on_demand(pump_with_credit(sub, [1, 2], 0), 5)
-    keeps_running(move full) && actors4blood.System.run_ready(mut sys) is .Some(_) &&
-        tape_is(tape, elements([1, 2])) && conclude(pump_with_credit(sub, [], 0)) is .Stop
-}
-
 priv fn ignores_cancel(mut sys: actors4blood.System, pump: actors4blood.Ref<Upstream>, tape: u64) -> bool {
     actors4blood.Ref.try_tell(pump, Upstream.Cancel).is_ok() && grant(mut sys, pump, 1) && tape_is(tape, elements([1]))
+}
+
+priv fn spawned_full_buffer(mut sys: actors4blood.System, pump: actors4blood.Ref<Upstream>, tape: u64) -> bool {
+    grant(mut sys, pump, 10) && tape_is(tape, elements([1, 2, 3])) &&
+        grant(mut sys, pump, 1) && tape_is(tape, elements([1, 2, 3, 4]))
+}
+
+priv fn full_error(mut _sys: actors4blood.System, sub: actors4blood.Ref<Downstream<u64>>, tape: u64) -> bool {
+    tape_is(tape, []) && actors4blood.Ref.try_tell(sub, Downstream.Element { value: 1 }).is_ok() &&
+        actors4blood.Ref.try_tell(sub, Downstream.Element { value: 2 }).is_ok() &&
+        match move actors4blood.Ref.try_tell(sub, Downstream.Element { value: 3 }) {
+            .Err(rejected) => {
+                let actors4blood.Rejected { msg, reason } = move rejected
+                reason == .Full && msg == Downstream.Element { value: 3 }
+            },
+            .Ok(_) => false,
+        }
 }
 
 test "a Complete that the full buffer refuses stays to send and the pump keeps running" {
@@ -137,5 +156,17 @@ test "a Complete that the full buffer refuses stays to send and the pump keeps r
 test "a pump ignores Cancel until the cancel path exists" {
     provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } {
         assert with_pump([1, 2], StreamConfig { capacity: 2 }, ignores_cancel)
+    }
+}
+
+test "a spawned pump keeps a refused element and sends it after the next demand" {
+    provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } {
+        assert with_pump([1, 2, 3, 4, 5, 6], StreamConfig { capacity: 2 }, spawned_full_buffer)
+    }
+}
+
+test "a full buffer returns the refused element inside the error" {
+    provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } {
+        assert on_subscriber(StreamConfig { capacity: 1 }, full_error)
     }
 }
