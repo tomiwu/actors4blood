@@ -415,5 +415,35 @@ class StubRulesTest(unittest.TestCase):
         self.assertEqual(c.check_blood("packages/x/src/a.blood", 'namespace x\nfn f() -> str { "assert" }\n', "x"), [])
 
 
+class HandwrittenClientsTest(unittest.TestCase):
+    def test_a_deriver_must_not_generate_typed_clients(self):
+        path = "packages/actors4blood/src/derive_actor.blood"
+        for name in ["tell_{op}", "try_tell_{op}", "ask_{op}", "ask_get"]:
+            text = "@deriver(derive_actor, outputs: [@@" + '"fn {T}.dispatch", "fn {T}.' + name + '"],@@    uses: [actors4blood.Ref])@@'
+            self.assertTrue(k.check_derive_clients({path: text.replace("@@", chr(10))}), name)
+
+    def test_a_deriver_may_generate_json_and_a_consumer_may_write_clients(self):
+        texts = {
+            "packages/actors4blood/src/derive_actor.blood":
+                '@deriver(derive_actor, outputs: ["enum {T}.Msg", "fn {T}.Msg.encode", "fn {T}.Msg.decode"])',
+            "packages/actors4blood-derive-reference/src/counter.blood":
+                "pub fn Counter.tell_add() -> () { }",
+        }
+        self.assertEqual(k.check_derive_clients(texts), [])
+
+    def test_a_finished_drv13_test_gets_a_reply(self):
+        path = "packages/actors4blood-derive-reference/src/derive_contract_tests.blood"
+        bad = 'test "contract DRV-13: rule" { assert holds is .HoldsReply { .. } }'
+        self.assertTrue(k.check_derive_clients({path: bad}))
+        good = [
+            "priv fn ask(r: R) -> () { let _ = actors4blood.Ref.ask<M, u64>(r, make, 0) }",
+            'test "contract DRV-13: rule" { ask(r)',
+            " assert holds is .HoldsReply { .. } }",
+        ]
+        self.assertEqual(k.check_derive_clients({path: chr(10).join(good)}), [])
+        pending = 'test "contract DRV-13: rule [pending]" { assert true }'
+        self.assertEqual(k.check_derive_clients({path: pending}), [])
+
+
 if __name__ == "__main__":
     unittest.main()

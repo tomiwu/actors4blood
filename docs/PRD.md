@@ -75,7 +75,8 @@ A local test on Blood 0.0.30 proved this form with a `file://` repository.
 | #41 Agents | #40 |
 | #57 Design: derive contracts | #41 |
 | #58 Derive: Actor protocol enum and dispatch | #57 |
-| #59 Derive: typed client methods and JSON messages | #58 |
+| #59 Derive: JSON encode and decode of messages | #58 |
+| #89 Derive: typed client methods when Blood supports per-operation outputs (backlog, blocks no issue) | — |
 | #42 Design: v0.3 contracts and TLA+ model of journal replay | #41, #59 |
 | #60 Derive: Persistent events, command dispatch and pure apply | #42, #59 |
 | #61 Derive: snapshot JSON, schema version and migration | #60 |
@@ -123,7 +124,8 @@ The order is contracts first, then the TLA+ model, then the modules. The v0.5 is
 
 ### Derives
 
-- Two derives, `@derive(actors4blood.Actor)` and `@derive(actors4blood.Persistent)` (2027-01-02). The user defines an actor as a service, as in the Golem Blood SDK. The derives generate the typed protocol or commands, dispatch, typed clients and JSON. Keep event sourcing: a command returns events, the user writes a pure `apply`, and replay applies only events. Snapshots and events have a schema version. The generated actor description for event data hooks holds names only.
+- Two derives, `@derive(actors4blood.Actor)` and `@derive(actors4blood.Persistent)` (2027-01-02). The user defines an actor as a service, as in the Golem Blood SDK. The derives generate the typed protocol or commands, dispatch and JSON. Keep event sourcing: a command returns events, the user writes a pure `apply`, and replay applies only events. Snapshots and events have a schema version. The generated actor description for event data hooks holds names only.
+- `@derive(actors4blood.Actor)` makes the protocol enum, dispatch (with `dead_letter`, `handle` and `spec`), and JSON encode and decode (2027-01-02, [ADR 0022](adr/0022-handwritten-derive-clients.md)). #62 adds the separate actor description. The consumer writes typed client methods by hand. Blood 0.0.30 cannot generate them. #89 brings back derived clients when Blood supports per-operation conditional outputs or closures in a plan.
 - The derive design (#57) comes before the derive code. It needs no TLA+ model, because the derives add no new concurrency.
 
 ### Product decisions Q1-Q22

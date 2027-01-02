@@ -309,12 +309,38 @@ def check_refusals(texts):
     return errors
 
 
+DERIVER_OUTPUTS = re.compile(r"@deriver[^(]*[(][^\[]*?outputs\s*:\s*\[(.*?)\]", re.S)
+CLIENT_OUTPUT = re.compile(r'"fn (?:[^"]*[.])?(?:tell_|try_tell_|ask_)[^"]*"')
+
+
+def check_derive_clients(texts):
+    """DRV-11 and DRV-13 (ADR 0022): derivers make no clients, and a finished DRV-13 test gets a real Reply."""
+    errors = []
+    for path, text in texts.items():
+        if not path.endswith(".blood"):
+            continue
+        for m in DERIVER_OUTPUTS.finditer(text):
+            for c in CLIENT_OUTPUT.finditer(m.group(1)):
+                errors.append(f"{path}: deriver output {c.group(0)} is a typed client. Consumers write clients by hand (DRV-11, ADR 0022)")
+    pkg = "packages/actors4blood-derive-reference"
+    files = {p: t for p, t in source_files(texts, pkg).items() if p.endswith("_contract_tests.blood")}
+    for path, text in files.items():
+        for chunk in chunks(text):
+            name = TEST_NAME.match(chunk)
+            if not name or not name.group(1).startswith("contract DRV-13: ") or PENDING.search(name.group(1)):
+                continue
+            body = expanded(text, chunk)
+            if not re.search(r"Ref[.]ask[^A-Za-z0-9_]", body) or "HoldsReply" not in body:
+                errors.append(f"{path}: contract DRV-13 must get a Reply through Ref.ask and check HoldsReply")
+    return errors
+
+
 def check(texts):
     if "docs/contracts.md" not in texts:
         return ["docs/contracts.md: is missing"]
     return (check_signatures(texts) + check_adr(texts) + check_tests(texts)
             + check_stub_markers(texts) + check_agent_undelivered(texts) + check_fixtures(texts)
-            + check_refusals(texts))
+            + check_refusals(texts) + check_derive_clients(texts))
 
 
 if __name__ == "__main__":
