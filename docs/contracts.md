@@ -440,7 +440,7 @@ pub layer EventSink.Discard: EventSink
 ### 3.10 Codec interface (`codec.blood`)
 
 ```blood
-pub enum CodecError { Malformed { at: u64 }, NotImplemented }
+pub enum CodecError { Malformed { at: u64 } }
 
 pub trait Codec<M> {
     fn encode(c: Self, msg: M) -> Result<std.bytes.Bytes, CodecError>
@@ -461,6 +461,8 @@ impl<M: std.Json> Codec<M> for JsonCodec
 - **COD-1** `JsonCodec` decodes what it encodes. The new value is equal to the old value.
 - **COD-2** `decode` of invalid bytes returns `Malformed { at }`. It never traps.
 - **COD-3** `encode` borrows the message, so the caller still owns it after the call. `decode` returns an owned value and keeps no borrow of the bytes.
+
+A protobuf codec is later work. It lives in its own package. `bproto` generates the message types from `.proto` files. A type `ProtoCodec` then has `impl<M: proto.Message> Codec<M> for ProtoCodec`, and `encode` and `decode` call `pkg/proto`. Its decode error maps to `Malformed { at }` with the byte offset. The trait and `CodecError` do not change. The core depends on neither `pkg/proto` nor `bproto`.
 
 ### 3.11 Version (`version.blood`)
 

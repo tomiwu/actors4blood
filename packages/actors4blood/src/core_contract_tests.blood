@@ -626,17 +626,31 @@ test "contract EVT-3: the default sink discards every record" {
     provide { EventSink.Discard } { assert EventSink.record(record(1)) == () }
 }
 
-test "contract COD-1: the JSON codec decodes what it encodes [pending]" {
-    assert Codec.encode(JsonCodec { pretty: false }, 1u64) is .Err(.NotImplemented)
+@derive(Eq, Show, std.Json)
+priv struct Wire { id: u64, label: str }
+
+priv fn wire() -> Wire { Wire { id: 9, label: "x" } }
+
+priv fn owned_wire(bytes: std.bytes.Bytes) -> Result<Wire, CodecError> {
+    Codec.decode(JsonCodec { pretty: false }, bytes.view_of())
 }
 
-test "contract COD-2: decode of malformed bytes fails with Malformed [pending]" {
-    let decoded: Result<u64, CodecError> = Codec.decode(JsonCodec { pretty: false }, std.bytes.of_str("{"))
-    assert decoded is .Err(.NotImplemented)
+test "contract COD-1: the JSON codec decodes what it encodes" {
+    let c = JsonCodec { pretty: false }
+    let .Ok(bytes) = Codec.encode(c, wire()) else { assert false; return }
+    let back: Result<Wire, CodecError> = Codec.decode(c, bytes.view_of())
+    assert back == .Ok(wire())
 }
 
-test "contract COD-3: encode borrows the message and decode returns an owned value [pending]" {
-    let msg = 3u64
-    assert Codec.encode(JsonCodec { pretty: false }, msg) is .Err(.NotImplemented)
-    assert msg == 3
+test "contract COD-2: decode of malformed bytes fails with Malformed" {
+    let decoded: Result<Wire, CodecError> = Codec.decode(JsonCodec { pretty: false }, std.bytes.of_str("{"))
+    assert decoded == .Err(.Malformed { at: 1 })
+}
+
+test "contract COD-3: encode borrows the message and decode returns an owned value" {
+    let c = JsonCodec { pretty: false }
+    let msg = wire()
+    let .Ok(bytes) = Codec.encode(c, msg) else { assert false; return }
+    assert msg == wire()
+    assert owned_wire(bytes) == .Ok(wire())
 }
