@@ -34,42 +34,9 @@ priv fn on_system(check: (mut actors4blood.System) -> bool) -> bool needs { std.
     }
 }
 
-priv fn framing() -> Framing { .LengthPrefixed { max_len: 1024 } }
-
-priv fn codec() -> actors4blood.JsonCodec { actors4blood.JsonCodec { pretty: false } }
-
 priv fn address() -> std.sys.SocketAddr { std.sys.SocketAddr.localhost(0) }
 
-priv fn connection() -> Connection { Connection { id: ConnId { value: 1 }, tap: 0 } }
-
-priv fn listener() -> Listener { Listener { tap: 0, port: 0 } }
-
 priv fn socket() -> UdpSocket { UdpSocket { tap: 0, port: 0 } }
-
-priv fn listener_pending(move r: Result<Listener, NetError>) -> bool needs { std.tasks.Tasks } {
-    match move r {
-        .Err(e) => e == .NotImplemented,
-        .Ok(l) => { let _ = Listener.close(move l); false },
-    }
-}
-
-priv fn serve_is_pending(mut sys: actors4blood.System) -> bool
-    needs { std.tasks.Tasks, std.sys.Net, actors4blood.EventSink } {
-    match try actors4blood.System.spawn(mut sys, inbox_spec()) {
-        .Ok(target) => listener_pending(Tcp.serve<Inbound<u64>, u64, actors4blood.JsonCodec>(
-            address(), TcpConfig.standard(framing()), codec(), target, { move m => m })),
-        .Err(_) => false,
-    }
-}
-
-priv fn connect_is_pending(mut sys: actors4blood.System) -> bool
-    needs { std.tasks.Tasks, std.sys.Net, actors4blood.EventSink } {
-    match try actors4blood.System.spawn(mut sys, inbox_spec()) {
-        .Ok(target) => Tcp.connect<Inbound<u64>, u64, actors4blood.JsonCodec>(
-            address(), TcpConfig.standard(framing()), codec(), target, { move m => m }) is .Err(.NotImplemented),
-        .Err(_) => false,
-    }
-}
 
 priv fn bind_is_pending(mut sys: actors4blood.System) -> bool
     needs { std.tasks.Tasks, std.sys.Net, actors4blood.EventSink } {
@@ -84,23 +51,6 @@ priv fn bind_is_pending(mut sys: actors4blood.System) -> bool
     }
 }
 
-priv fn encode_is_pending() -> bool {
-    Framing.encode<u64, actors4blood.JsonCodec>(framing(), codec(), 7) is .Err(.NotImplemented)
-}
-
-priv fn feed_is_pending() -> bool {
-    let d = FrameDecoder.new(framing())
-    let decoded = FrameDecoder.feed<u64, actors4blood.JsonCodec>(mut d, codec(), [0, 0, 0, 1, 55])
-    decoded.error == .Some(.NotImplemented) && decoded.messages.is_empty()
-}
-
-priv fn try_send_is_pending() -> bool {
-    match Connection.try_send<u64, actors4blood.JsonCodec>(connection(), codec(), 9) {
-        .Err(unsent) => unsent.error == .NotImplemented && unsent.msg == 9,
-        .Ok(_) => false,
-    }
-}
-
 priv fn send_to_is_pending() -> bool needs { std.tasks.Tasks } {
     let s = socket()
     let pending = match UdpSocket.try_send_to<u64, actors4blood.JsonCodec>(s, codec(), address(), 9) {
@@ -111,28 +61,54 @@ priv fn send_to_is_pending() -> bool needs { std.tasks.Tasks } {
     pending
 }
 
-priv fn listener_close_is_pending() -> bool needs { std.tasks.Tasks } {
-    Listener.close(listener()) == .Err(.NotImplemented)
-}
-
 priv fn socket_close_is_pending() -> bool needs { std.tasks.Tasks } {
     UdpSocket.close(socket()) == .Err(.NotImplemented)
 }
 
-test "contract NET-1: encode writes a 4-byte big-endian length or a line end around the codec bytes and keeps the message [pending]" {
-    assert encode_is_pending()
+priv fn encoded(f: Framing, msg: u64) -> Result<Vec<u8>, NetError> {
+    Framing.encode<u64, actors4blood.JsonCodec>(f, codec(), msg).map({ move b => b.into_vec() })
 }
 
-test "contract NET-2: feed returns each complete frame in order and keeps the rest, whatever the split of the bytes [pending]" {
-    assert feed_is_pending()
+priv fn feed_all(move d: FrameDecoder, parts: Vec<Vec<u8>>) -> Decoded<u64> {
+    let all: Vec<u64> = []
+    let error: Option<NetError> = .None
+    for part in parts {
+        let got = FrameDecoder.feed<u64, actors4blood.JsonCodec>(mut d, codec(), part)
+        all.append_cloned(got.messages)
+        if got.error is .Some(e) { error = .Some(e) }
+    }
+    Decoded { messages: all, error }
 }
 
-test "contract NET-3: feed keeps the messages before a bad frame and reports Malformed [pending]" {
-    assert feed_is_pending()
+test "contract NET-1: encode writes a 4-byte big-endian length or a line end around the codec bytes and keeps the message" {
+    assert encoded(framing(), 7) == .Ok([0, 0, 0, 1, 55])
+    assert encoded(.Lines { max_len: 8 }, 42) == .Ok([52, 50, 10])
+    assert encoded(.Lines { max_len: 1 }, 42) == .Err(.FrameTooLarge)
+    assert encoded(.LengthPrefixed { max_len: 1 }, 42) == .Err(.FrameTooLarge)
+    let spaced = actors4blood.JsonCodec { pretty: true }
+    assert Framing.encode<Vec<u64>, actors4blood.JsonCodec>(.Lines { max_len: 99 }, spaced, [1, 2]) is .Err(.Malformed { at: 1 })
 }
 
-test "contract NET-4: a frame above max_len gives FrameTooLarge before the decoder buffers it [pending]" {
-    assert feed_is_pending()
+test "contract NET-2: feed returns each complete frame in order and keeps the rest, whatever the split of the bytes" {
+    let bytes: Vec<u8> = [0, 0, 0, 1, 55, 0, 0, 0, 2, 52, 50, 0, 0, 0, 1, 57]
+    let whole = feed_all(FrameDecoder.new(framing()), [bytes.clone()])
+    assert whole.messages == [7, 42, 9] && whole.error == .None
+    let single = feed_all(FrameDecoder.new(framing()), bytes.map({ b => [b] }))
+    assert single.messages == [7, 42, 9] && single.error == .None
+    let lines = feed_all(FrameDecoder.new(.Lines { max_len: 8 }), [[55, 10, 52], [50, 10]])
+    assert lines.messages == [7, 42] && lines.error == .None
+}
+
+test "contract NET-3: feed keeps the messages before a bad frame and reports Malformed" {
+    let got = feed_all(FrameDecoder.new(framing()), [[0, 0, 0, 1, 55, 0, 0, 0, 1, 120, 0, 0, 0, 1, 56]])
+    assert got.messages == [7] && got.error == .Some(.Malformed { at: 0 })
+}
+
+test "contract NET-4: a frame above max_len gives FrameTooLarge before the decoder buffers it" {
+    let big = feed_all(FrameDecoder.new(.LengthPrefixed { max_len: 2 }), [[0, 0, 0, 3], [1, 2, 3]])
+    assert big.messages.is_empty() && big.error == .Some(.FrameTooLarge)
+    let long = feed_all(FrameDecoder.new(.Lines { max_len: 2 }), [[49, 50, 51]])
+    assert long.messages.is_empty() && long.error == .Some(.FrameTooLarge)
 }
 
 test "contract NET-5: the standard TCP configuration has 32 connections and 64 queued frames" {
@@ -141,46 +117,36 @@ test "contract NET-5: the standard TCP configuration has 32 connections and 64 q
     assert DEFAULT_MAX_CONNECTIONS == 32 && DEFAULT_OUT_CAPACITY == 64
 }
 
-test "contract NET-6: serve and connect start pump tasks and give the results to the actor as messages [pending]" {
-    provide {
-        std.sim.SimNet, std.sim.SimNetStore(), std.sim.SimClockStore(), std.sim.SimTapeStore(),
-        std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard,
-    } {
-        assert on_system(serve_is_pending)
-        assert on_system(connect_is_pending)
+test "contract NET-6: serve and connect start pump tasks and give the results to the actor as messages, and an invalid configuration starts no task" {
+    provide { std.sys.Net.Live, std.tasks.PoolTasks, actors4blood.EventSink.Discard } {
+        assert with_pair(.Greeting, refuses_invalid)
+        assert with_pair(.Greeting, loopback_exchange)
     }
 }
 
-test "contract NET-7: the target gets Opened first, then the messages in receive order, then Closed once [pending]" {
-    provide {
-        std.sim.SimNet, std.sim.SimNetStore(), std.sim.SimClockStore(), std.sim.SimTapeStore(),
-        std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard,
-    } { assert on_system(serve_is_pending) }
+test "contract NET-7: the target gets Opened first, then the messages in receive order, then Closed once" {
+    provide { std.sys.Net.Live, std.tasks.PoolTasks, actors4blood.EventSink.Discard } {
+        assert with_pair(.Greeting, loopback_exchange)
+    }
 }
 
-test "contract NET-8: a message that the target refuses stays in the pump and the pump reads no more bytes [pending]" {
-    provide {
-        std.sim.SimNet, std.sim.SimNetStore(), std.sim.SimClockStore(), std.sim.SimTapeStore(),
-        std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard,
-    } { assert on_system(connect_is_pending) }
+test "contract NET-8: a message that the target refuses stays in the pump and the pump reads no more bytes" {
+    provide { std.sys.Net.Live, std.tasks.PoolTasks, actors4blood.EventSink.Discard } {
+        assert with_pair(.Tight, keeps_order_under_pressure)
+        assert with_pair(.Greeting, counts_refused_opening)
+    }
 }
 
-test "contract NET-9: the accept loop closes a connection above max_connections [pending]" {
-    provide {
-        std.sim.SimNet, std.sim.SimNetStore(), std.sim.SimClockStore(), std.sim.SimTapeStore(),
-        std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard,
-    } { assert on_system(serve_is_pending) }
+test "contract NET-9: the accept loop closes a connection above max_connections" {
+    provide { std.sys.Net.Live, std.tasks.PoolTasks, actors4blood.EventSink.Discard } { assert with_pair(.Greeting, holds_one_only) }
 }
 
-test "contract NET-10: try_send never waits and returns the message with Overloaded, Closed or Malformed [pending]" {
-    assert try_send_is_pending()
+test "contract NET-10: try_send never waits and returns the message with Overloaded, Closed or Malformed" {
+    assert try_send_is_exact()
 }
 
-test "contract NET-11: close ends the pumps, writes the queued frames and counts the frames that it could not write [pending]" {
-    provide {
-        std.sim.SimNet, std.sim.SimNetStore(), std.sim.SimClockStore(), std.sim.SimTapeStore(),
-        std.tasks.Tasks.Deterministic,
-    } { assert listener_close_is_pending() }
+test "contract NET-11: the end of serve or connect ends the pumps, writes the queued frames and returns the report" {
+    provide { std.sys.Net.Live, std.tasks.PoolTasks, actors4blood.EventSink.Discard } { assert with_pair(.Greeting, loopback_exchange) }
 }
 
 test "contract NET-12: bind gives each datagram to the target as one message, and counts each refused datagram [pending]" {

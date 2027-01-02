@@ -4,14 +4,98 @@ pub struct FrameDecoder { priv framing: Framing, priv pending: std.bytes.Bytes }
 
 pub struct Decoded<M> { messages: Vec<M>, error: Option<NetError> }
 
+priv const PREFIX_LEN: u64 = 4
+
+priv enum Cut { Need, Frame { body: u64, len: u64 }, TooLarge }
+
+priv enum Step<M> { More, Got { msg: M, used: u64 }, Stop { error: NetError } }
+
+priv fn prefixed_len(head: [u8]) -> u64 { head[0..PREFIX_LEN].fold(0u64, { n, b => n * 256 + b.to_u64() }) }
+
+priv fn cut_prefixed(pending: [u8], max_len: u64) -> Cut {
+    if pending.len() < PREFIX_LEN { return .Need }
+    let len = prefixed_len(pending)
+    if len > max_len { .TooLarge } else if pending.len() < PREFIX_LEN + len { .Need } else { .Frame { body: PREFIX_LEN, len } }
+}
+
+priv fn cut_line(pending: [u8], max_len: u64) -> Cut {
+    match std.bytes.find_byte_opt(pending, 10u8) {
+        .Some(end) => if end > max_len { .TooLarge } else { .Frame { body: 0, len: end } },
+        .None => if pending.len() > max_len { .TooLarge } else { .Need },
+    }
+}
+
+priv fn cut(f: Framing, pending: [u8]) -> Cut {
+    match f {
+        .LengthPrefixed { max_len } => cut_prefixed(pending, max_len),
+        .Lines { max_len } => cut_line(pending, max_len),
+    }
+}
+
+priv fn used(f: Framing, body: u64, len: u64) -> u64 {
+    match f {
+        .LengthPrefixed { max_len: _ } => body + len,
+        .Lines { max_len: _ } => body + len + 1,
+    }
+}
+
+priv fn decoded<M, C: actors4blood.Codec<M>>(codec: C, frame: [u8]) -> Result<M, NetError> {
+    actors4blood.Codec.decode(codec, frame).map_err({ move e => match e { .Malformed { at } => NetError.Malformed { at } } })
+}
+
+priv fn step<M, C: actors4blood.Codec<M>>(f: Framing, codec: C, pending: [u8]) -> Step<M> {
+    match cut(f, pending) {
+        .Need => .More,
+        .TooLarge => .Stop { error: .FrameTooLarge },
+        .Frame { body, len } => match decoded<M, C>(codec, pending[body..body + len]) {
+            .Ok(msg) => .Got { msg, used: used(f, body, len) },
+            .Err(error) => .Stop { error },
+        },
+    }
+}
+
 pub fn FrameDecoder.new(framing: Framing) -> FrameDecoder {
     FrameDecoder { framing, pending: std.bytes.Bytes.new() }
 }
 
 pub fn FrameDecoder.feed<M, C: actors4blood.Codec<M>>(mut d: FrameDecoder, codec: C, bytes: [u8]) -> Decoded<M> {
-    Decoded { messages: Vec.new(), error: .Some(.NotImplemented) }
+    d.pending.push_bytes(bytes)
+    let messages: Vec<M> = Vec.new()
+    let taken: u64 = 0
+    let error: Option<NetError> = .None
+    while error is .None {
+        match step<M, C>(d.framing, codec, d.pending.view_range(taken, d.pending.len())) {
+            .More => break,
+            .Got { msg, used } => {
+                messages.push(move msg)
+                taken = taken + used
+            },
+            .Stop { error: e } => { error = .Some(e) },
+        }
+    }
+    d.pending.consume(taken)
+    Decoded { messages, error }
+}
+
+priv fn max_len(f: Framing) -> u64 {
+    match f {
+        .LengthPrefixed { max_len } | .Lines { max_len } => max_len,
+    }
+}
+
+priv fn framed(f: Framing, body: std.bytes.Bytes) -> Result<std.bytes.Bytes, NetError> {
+    let frame = std.bytes.Bytes.with_capacity(PREFIX_LEN + body.len() + 1)
+    match f {
+        .LengthPrefixed { max_len: _ } => frame.push_u32_be(body.len().to_u32()),
+        .Lines { max_len: _ } => if std.bytes.find_byte_opt(body.view_of(), 10u8) is .Some(at) { return .Err(.Malformed { at }) },
+    }
+    frame.push_bytes(body.view_of())
+    if f is .Lines { max_len: _ } { frame.push_byte(10u8) }
+    .Ok(frame)
 }
 
 pub fn Framing.encode<M, C: actors4blood.Codec<M>>(f: Framing, codec: C, msg: M) -> Result<std.bytes.Bytes, NetError> {
-    .Err(.NotImplemented)
+    let body = actors4blood.Codec.encode(codec, msg).map_err({ move e => match e { .Malformed { at } => NetError.Malformed { at } } })?
+    if body.len() > max_len(f) { return .Err(.FrameTooLarge) }
+    framed(f, body)
 }

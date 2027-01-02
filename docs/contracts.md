@@ -811,7 +811,7 @@ Decisions for Blood 0.0.30:
 
 - **A socket reader is a pump task, not an actor.** A stored handler `fn` carries no `needs`, so an actor handler cannot call `Net.recv`. The library function (`Tcp.serve`, `Tcp.connect` or `Udp.bind`) holds `needs { std.sys.Net, std.tasks.Tasks }` and starts pump tasks. A reader pump reads bytes, cuts frames, decodes each frame with the `Codec<M>`, and sends the result to the target actor as a message: `Ref.tell(target, wrap(Inbound...), ...)`. `wrap` is a captureless function that turns `Inbound<M>` into the message type `A` of the target. The target actor only handles messages. A pump task is the only place that waits.
 - **Blocking I/O stays out of the actor workers.** A pump task runs outside the workers of `System.run`, so a slow socket never delays an actor. A pump task that waits holds one OS thread (Q19, about 253 tasks). A connection has two pumps (reader and writer), and the accept loop has one. `TcpConfig.max_connections` (default 32) keeps the total below the limit. The core `blocking` context stays for actors that need long computation.
-- **Open item for the implementation issue.** A pump task must outlive the call that starts it, and it must keep the handler of `std.sys.Net`. If Blood 0.0.30 cannot do this, the implementation issue writes an ADR that changes `serve`, `connect` and `bind` to take the body of the program as a closure. The pure items (`Framing`, `FrameDecoder`) do not change.
+- **Scoped pumps (ADR 0016).** A pump task cannot outlive the call that starts it, because a task belongs to a `scope`. So `Tcp.serve` and `Tcp.connect` take the body of the program as a closure. The pumps run while the body runs, and stop when it returns. The pure items (`Framing`, `FrameDecoder`) do not change. `Udp.bind` keeps its stub signature until its own issue.
 - **Write path.** `Connection.try_send` encodes the message on the caller, and puts the bytes in a bounded queue. A writer pump takes the bytes and calls `Net.send`. `try_send` never waits, so an actor handler can call it.
 - **Read path and back-pressure.** The pump keeps a message that the target refuses, and reads no more bytes until the target accepts it. The TCP window then slows the sender. A UDP datagram cannot be slowed, so the pump counts a refused datagram in `NetReport.refused`.
 
@@ -846,7 +846,7 @@ pub fn Framing.encode<M, C: actors4blood.Codec<M>>(f: Framing, codec: C, msg: M)
 
 pub struct TcpConfig { framing: Framing, max_connections: u64, out_capacity: u64 }
 
-pub struct Connection { priv id: ConnId, priv tap: u64 }
+pub struct Connection { priv id: ConnId, priv tap: u64, priv framing: Framing }
 
 pub enum Inbound<M> {
     Opened { conn: Connection }
@@ -854,27 +854,27 @@ pub enum Inbound<M> {
     Closed { conn: ConnId, reason: CloseReason }
 }
 
-pub linear struct Listener { priv tap: u64, priv port: u16 }
+pub struct Listener { priv port: u16 }
 
 pub fn TcpConfig.standard(framing: Framing) -> TcpConfig
 
 pub fn Connection.id(c: Connection) -> ConnId
 
-pub fn Tcp.serve<A: std.Portable + std.Storable, M: std.Portable + std.Storable, C: actors4blood.Codec<M>>(
-    addr: std.sys.SocketAddr, config: TcpConfig, codec: C, target: actors4blood.Ref<A>, wrap: fn(move Inbound<M>) -> A,
-) -> Result<Listener, NetError> needs { std.sys.Net, std.tasks.Tasks }
+pub fn Tcp.serve<A: std.Portable + std.Storable + std.Shareable, M: std.Portable + std.Storable + std.Shareable, C: actors4blood.Codec<M> + std.Shareable, R: ?Discard>(
+    addr: std.sys.SocketAddr, config: TcpConfig, move codec: C, target: actors4blood.Ref<A>, wrap: fn(move Inbound<M>) -> A,
+    body: |Listener| -> R from {},
+) -> Result<(R, NetReport), NetError> needs { std.sys.Net, std.tasks.Tasks }
 
-pub fn Tcp.connect<A: std.Portable + std.Storable, M: std.Portable + std.Storable, C: actors4blood.Codec<M>>(
-    addr: std.sys.SocketAddr, config: TcpConfig, codec: C, target: actors4blood.Ref<A>, wrap: fn(move Inbound<M>) -> A,
-) -> Result<Connection, NetError> needs { std.sys.Net, std.tasks.Tasks }
+pub fn Tcp.connect<A: std.Portable + std.Storable + std.Shareable, M: std.Portable + std.Storable + std.Shareable, C: actors4blood.Codec<M> + std.Shareable, R: ?Discard>(
+    addr: std.sys.SocketAddr, config: TcpConfig, move codec: C, target: actors4blood.Ref<A>, wrap: fn(move Inbound<M>) -> A,
+    body: |Connection| -> R from {},
+) -> Result<(R, NetReport), NetError> needs { std.sys.Net, std.tasks.Tasks }
 
 pub fn Connection.try_send<M, C: actors4blood.Codec<M>>(c: Connection, codec: C, move msg: M) -> Result<(), Unsent<M>>
 
 pub fn Connection.close(move c: Connection) -> ()
 
 pub fn Listener.port(l: Listener) -> u16
-
-pub fn Listener.close(move l: Listener) -> Result<NetReport, NetError> needs { std.tasks.Tasks }
 
 pub linear struct UdpSocket { priv tap: u64, priv port: u16 }
 
@@ -898,7 +898,7 @@ pub fn version() -> str
 | `NetError` | `Io`: the socket failed. `Closed`: the connection or the socket has closed. `Timeout`: a connect did not end in time. `Overloaded`: a queue is full. `InvalidConfig`: a setting is out of range (**NET-6**). `FrameTooLarge`: a frame is longer than `max_len`. `Malformed { at }`: the codec refused the frame, at byte `at` of the frame. | None. | Copy. |
 | `ConnId` | The identity of a connection in one listener or client. | Unique while the connection is open. | Copy. |
 | `Framing` | How a stream of bytes is cut into frames. `LengthPrefixed`: a 4-byte big-endian length, then the bytes of one encoded message. `Lines`: the bytes of one encoded message, then `\n`. | `max_len` is the longest frame body in bytes, and is at least 1. | Copy. |
-| `CloseReason` | Why a connection closed. `Eof`: the peer closed. `Failed`: an I/O error or a bad frame. `Cancelled`: `Listener.close` or `Connection.close`. | None. | Copy. |
+| `CloseReason` | Why a connection closed. `Eof`: the peer closed. `Failed`: an I/O error or a bad frame. `Cancelled`: the end of `Tcp.serve` or `Connection.close`. | None. | Copy. |
 | `NetReport` | The counts at the end of a listener or a socket. `refused` is the number of inbound messages that the target did not take before the end, and the number of connections that the accept loop refused. | None. | Copy. |
 | `Unsent<M>` | A message that a send did not take, with the reason. | The message is the value that the caller gave. | Returns the ownership. |
 | `Datagram<M>` | A decoded UDP datagram, or a message to send. `peer` is the sender or the receiver. | None. | Owns the message. |
@@ -911,15 +911,14 @@ pub fn version() -> str
 | `TcpConfig` | The settings of a TCP listener or client. `max_connections` is the number of open connections. `out_capacity` is the number of frames in the write queue. | Both are at least 1. `max_connections` is at most 100. | Copy. |
 | `Connection` | A handle to send on one connection. | Valid after the connection closes. A send then fails with `Closed`. | Copy. |
 | `Inbound<M>` | The facts that the target actor gets from one connection. | **NET-7** gives the order. | Moves the message. |
-| `Listener` | A running TCP server. | Ends with `Listener.close`. | Linear. |
+| `Listener` | The handle of a running TCP server, for the body of `Tcp.serve`. | Valid only while the body runs. | Copy. |
 | `TcpConfig.standard` | A configuration with the defaults. | It cannot fail. | Returns a new value. |
 | `Connection.id` | Gives the connection id. | None. | Borrows the handle. |
-| `Tcp.serve` | Listens on `addr`, accepts connections and starts two pump tasks for each. | Post: `Ok(listener)`. Each connection sends `Opened`, `Message` and `Closed` to `target` through `wrap` (**NET-6**, **NET-7**). | Borrows the address and the codec. `target` is a copy of a ref. |
-| `Tcp.connect` | Opens one client connection and starts its pump tasks. | Post: `Ok(connection)`. The target gets `Message` and `Closed`, and the caller has the handle already. | As `Tcp.serve`. |
+| `Tcp.serve` | Listens on `addr`, starts the accept loop and a pool of `max_connections` connection tasks, and runs `body`. Each connection has a writer task. | Post: `Ok((result, report))` after `body` has returned and every task has ended. Each connection sends `Opened`, `Message` and `Closed` to `target` through `wrap` (**NET-6**, **NET-7**, **NET-11**). | Borrows the address. Moves the codec into the pumps. `target` is a copy of a ref. |
+| `Tcp.connect` | Opens one client connection, starts its reader and writer tasks, and runs `body` with the handle. | Post: `Ok((result, report))` after `body` has returned, the writer has written the queued frames, and the tasks have ended. The target gets `Message` and `Closed`. | As `Tcp.serve`. |
 | `Connection.try_send` | Encodes a message and queues the frame. Never waits. | `Err(Unsent)` returns the message with `Overloaded` (queue full), `Closed`, or `Malformed` (the codec refused it) (**NET-10**). | Borrows the codec. Moves the message. |
 | `Connection.close` | Closes the connection after the writer has written the queued frames. | The target gets `Closed { reason: Cancelled }`. | Consumes the handle. |
 | `Listener.port` | Gives the port that the listener uses. | Useful when the address has port 0. | Borrows the listener. |
-| `Listener.close` | Stops the accept loop, closes every connection, and waits for the pump tasks. | Post: no pump task runs (**NET-11**). | Consumes the listener. |
 | `UdpSocket` | A bound UDP socket with one reader pump and one writer pump. | Ends with `UdpSocket.close`. | Linear. |
 | `Udp.bind` | Binds `addr`, and starts the pumps. Each datagram is one frame, without framing. | Post: each datagram goes to `target` through `wrap` as `Datagram<M>` (**NET-12**). | As `Tcp.serve`. |
 | `UdpSocket.try_send_to` | Encodes a message, and queues a datagram for `peer`. Never waits. | As `Connection.try_send` (**NET-13**). | Borrows the socket and the codec. Moves the message. |
@@ -932,12 +931,12 @@ pub fn version() -> str
 - **NET-3** A frame that the codec refuses ends the decoding: `error` is `Some(Malformed { at })`, and `messages` holds every message that came before the frame. No message is lost and nothing traps.
 - **NET-4** A frame that is longer than `max_len` gives `error: Some(FrameTooLarge)` when its length is known (`LengthPrefixed`) or when the pending bytes pass `max_len` (`Lines`). The decoder never holds more than `max_len` bytes of one frame plus the length field.
 - **NET-5** `TcpConfig.standard(framing)` has `max_connections` 32 and `out_capacity` 64.
-- **NET-6** `Tcp.serve`, `Tcp.connect` and `Udp.bind` start pump tasks, and return. No handler waits on a socket. `max_connections` 0 or above 100, and `out_capacity` 0, give `InvalidConfig` and start no task.
+- **NET-6** `Tcp.serve` and `Tcp.connect` start pump tasks, and run the body while the pumps run. `Udp.bind` starts pump tasks, and returns. No handler waits on a socket. `max_connections` 0 or above 100, and `out_capacity` 0, give `InvalidConfig` and start no task.
 - **NET-7** For one connection the target gets `Opened` first, then each `Message` in the order of the bytes, then `Closed` exactly once. A client connection from `Tcp.connect` has no `Opened`.
 - **NET-8** The pump sends each message with `Ref.tell`. A message that the target refuses stays in the pump. The pump reads no more bytes until the target takes the message. When the connection ends, the pump counts the held message in `NetReport.refused`. No message is dropped without a count.
 - **NET-9** The accept loop closes each connection above `max_connections` before it sends `Opened`. The peer sees the close. The target sees nothing, and the report counts the connection in `NetReport.refused`.
 - **NET-10** `Connection.try_send` does not wait. It returns `Err(Unsent { msg, error })` with the same message: `Overloaded` when the queue is full, `Closed` when the connection has closed, and `Malformed { at }` when the codec refuses the message. Each queued frame is written, or counted when the connection fails first.
-- **NET-11** `Listener.close` stops the accept loop. Each open connection writes its queued frames, closes, and gives `Closed { reason: Cancelled }` to the target. The report has `frames_in`, `frames_out` and `refused`. No pump task runs after `close` returns.
+- **NET-11** When the body of `Tcp.serve` or `Tcp.connect` returns, the accept loop stops. A client connection writes its queued frames first. Each open connection then closes, and the target gets `Closed { reason: Cancelled }`. The result has `frames_in`, `frames_out` and `refused` (the messages that the target refused, and the refused connections). No pump task runs after the call returns.
 - **NET-12** `Udp.bind` gives each datagram to the target as one `Datagram { peer, msg }`. The pump sends with `Ref.try_tell`. A datagram that the target refuses, or that the codec refuses, is counted in `NetReport.refused`.
 - **NET-13** `UdpSocket.try_send_to` does not wait. It returns the message in `Unsent` like **NET-10**.
 - **NET-14** `UdpSocket.close` stops the pumps, and returns the report. No pump task runs after it returns.
