@@ -22,6 +22,11 @@
 | Pump | A stage that moves data between an actor and a source: the pump of a stream sends elements, and a pump task of the net package reads a socket. |
 | Agent | An actor that runs turns: it reads an input and gives a new state, messages for other agents and an answer. |
 | Derive | A compile-time generator. `Actor` makes the protocol enum, dispatch, spec and JSON of a service. The consumer writes optional typed clients by hand. `Persistent` makes commands, events, replay, snapshots and event records. |
+| Journal | The append-only list of the events of one persistent actor. Each record holds the hash of the record before it (a hash chain). |
+| Durable | An event is durable when the store has written it and flushed it to the disk, or committed it. Only a durable event survives a crash. |
+| Torn record | A last record that a crash cut in the middle of a write. Recovery drops it. |
+| Snapshot | A stored copy of the state at one event number. It shortens a replay. The journal stays the truth. |
+| Replay | Applying the events of the journal to the state in order, to rebuild the state after a restart. |
 | Codec | The interface that turns messages into bytes and back. JSON first, protobuf later. |
 | CRAP | Change Risk Anti-Patterns score: cc² × (1 − cov)³ + cc. Every function must be below 6. |
 | GATE=github | GitHub Actions and branch protection on main are the merge gate. |

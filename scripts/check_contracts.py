@@ -6,7 +6,8 @@ from pathlib import Path
 
 PACKAGES = [
     "packages/actors4blood", "packages/actors4blood-testkit", "packages/actors4blood-streams",
-    "packages/actors4blood-net", "packages/actors4blood-agents", "packages/actors4blood-derive-reference", "bench",
+    "packages/actors4blood-net", "packages/actors4blood-agents", "packages/actors4blood-derive-reference",
+    "packages/actors4blood-persistence", "packages/actors4blood-persistence-sqlite", "bench",
 ]
 SIGNATURE_LOCK = re.compile(r"^Signature set: ([0-9a-f]{64})$", re.M)
 ADR = re.compile(r"docs/adr/(\d{4})-[\w-]+\.md")
@@ -26,6 +27,23 @@ PENDING_CALLS = {
     "packages/actors4blood-derive-reference": {
         "DRV-17": ["Account.snapshot", "Account.restore"],
         "DRV-18": ["Account.encode_event", "Account.decode_event"],
+    },
+    "packages/actors4blood-persistence": {
+        "JRN-1": ["Chain.link"], "JRN-2": ["Chain.verify"], "JRN-3": ["Chain.check", "Chain.verify"], "JRN-4": ["HmacKey.new"],
+        "JRN-5": ["RecordLine.encode", "RecordLine.decode"], "JRN-6": ["Digest.parse"], "JRN-7": ["JournalRecord.schema"],
+        "JRN-8": ["Chain.verify"], "JRN-9": ["Chain.snapshot", "Chain.check_snapshot"], "JRN-10": ["Chain.link"],
+        "PER-2": ["JournalStore.append"], "PER-3": ["JournalStore.read"], "PER-4": ["JournalStore.repair"],
+        "PER-5": ["JournalStore.load_snapshot", "JournalStore.save_snapshot"], "PER-6": ["Journal.try_append"],
+        "PER-7": ["Journal.try_snapshot", "Journal.try_append"], "PER-8": ["Recovery.run"], "PER-9": ["Persistence.handle"],
+        "PER-10": ["Persistence.handle"], "PER-11": ["Persistence.handle"], "PER-12": ["Persistence.handle"],
+        "PER-13": ["Persistence.handle", "Journal.try_snapshot"], "PER-15": ["Journal.verify"], "PER-16": ["JournalStore.read"],
+        "PER-17": ["Persistence.dead_letter"], "AUD-1": ["AuditEntry.encode"], "AUD-2": ["AuditEntry.decode"],
+        "AUD-3": ["Audit.record"], "AUD-4": ["Audit.record"], "AUD-5": ["Audit.run"], "AUD-6": ["AuditEntry.decode"],
+        "AUD-7": ["Journal.verify"],
+    },
+    "packages/actors4blood-persistence-sqlite": {
+        "SQL-2": ["JournalStore.append"], "SQL-3": ["JournalStore.append"], "SQL-4": ["JournalStore.repair", "JournalStore.read"],
+        "SQL-5": ["JournalStore.load_snapshot"], "SQL-6": ["SqliteConfig.check"], "SQL-7": ["SqliteConfig.check"],
     },
     "packages/actors4blood-net": {
         "NET-1": ["Framing.encode"], "NET-2": ["FrameDecoder.feed"], "NET-3": ["FrameDecoder.feed"],

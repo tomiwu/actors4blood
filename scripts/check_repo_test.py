@@ -176,8 +176,9 @@ class PackageListsTest(unittest.TestCase):
 
 
 class SpecsTest(unittest.TestCase):
-    texts = {"specs/" + f: "" for f in ["Mailbox.tla", "Mailbox.cfg", "AskReply.tla", "AskReply.cfg", "Supervision.tla", "Supervision.a.cfg", "Stream.tla", "Stream.cfg"]}
+    texts = {"specs/" + f: "" for f in ["Mailbox.tla", "Mailbox.cfg", "AskReply.tla", "AskReply.cfg", "Supervision.tla", "Supervision.a.cfg", "Stream.tla", "Stream.cfg", "Journal.tla", "Journal.tamper.cfg"]}
     texts["specs/mutations.txt"] = "# c\n" + "".join(f"{m} :: {m}.cfg :: s/a/b/ :: x\n" for m in ["Mailbox", "AskReply", "Stream"]) \
+        + "Journal :: Journal.tamper.cfg :: s/a/b/ :: x\n" \
         + "Supervision :: Supervision.a.cfg :: s/a/b/ :: x\n"
 
     def test_complete_specs_pass(self):

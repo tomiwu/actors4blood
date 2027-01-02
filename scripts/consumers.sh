@@ -15,13 +15,18 @@ git -C "$repo" add -A
 git -C "$repo" -c user.name=ci -c user.email=ci@example.invalid commit -q -m "consumers"
 rev="$(git -C "$repo" rev-parse HEAD)"
 
+needs_persistence() {
+  [ "$1" = actors4blood_persistence_sqlite ] || return 0
+  printf ', Grant { via: ["%s", "actors4blood_persistence"], source: .Git { url: "file://%s", path: "packages/actors4blood-persistence" }, caps: [.Scheduler, .Fs] }' "$1" "$repo"
+}
+
 consume() {
   local dir="$1" name app grants="" caps
   name="$(sed -n 's/^ *name: "\([a-z0-9_]*\)".*/\1/p' "$ROOT/$dir/package.blood" | head -1)"
   caps="$(sed -n 's/^ *caps: \[\(.*\)\].*/\1/p' "$ROOT/$dir/package.blood" | head -1)"
   app="$tmp/consumer-$name"
   mkdir -p "$app/src"
-  [ "$name" = "actors4blood" ] || grants="grants: [Grant { via: [\"$name\", \"actors4blood\"], source: .Git { url: \"file://$repo\", path: \"packages/actors4blood\" }, caps: [.Scheduler] }]"
+  [ "$name" = "actors4blood" ] || grants="grants: [Grant { via: [\"$name\", \"actors4blood\"], source: .Git { url: \"file://$repo\", path: \"packages/actors4blood\" }, caps: [.Scheduler] }$(needs_persistence "$name")]"
   cat > "$app/package.blood" <<MANIFEST
 Package {
     name: "consumer"

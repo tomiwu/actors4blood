@@ -210,7 +210,7 @@ def check_workflow(text):
     return errors
 
 
-SPEC_MODULES = ["Mailbox", "AskReply", "Supervision", "Stream"]
+SPEC_MODULES = ["Mailbox", "AskReply", "Supervision", "Stream", "Journal"]
 SPEC_FILE = re.compile(r"specs/(\w+)\.tla")
 CFG_FILE = re.compile(r"specs/(\w+)(?:\.\w+)?\.cfg")
 

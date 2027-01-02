@@ -1,0 +1,41 @@
+namespace actors4blood_persistence
+
+@derive(Eq, Show)
+pub enum JournalError {
+    Io
+    Closed
+    Overloaded
+    InvalidConfig
+    InvalidId
+    InvalidKey
+    Corrupt { seq: u64 }
+    TooLarge { len: u64, max: u64 }
+    Conflict { expected: u64, found: u64 }
+    UnknownSchema { found: u64, latest: u64 }
+    Record { seq: u64, error: actors4blood.RecordError }
+    NotImplemented
+}
+
+@derive(Eq, Show)
+pub struct PersistenceId { priv name: str }
+
+@derive(Eq, Show)
+pub struct Digest { priv bytes: Vec<u8> }
+
+pub struct HmacKey { priv bytes: Vec<u8> }
+
+pub enum Integrity { Sha256, Hmac { key: HmacKey } }
+
+@derive(Eq, Show)
+pub struct JournalRecord { id: PersistenceId, seq: u64, prev: Digest, hash: Digest, payload: str }
+
+@derive(Eq, Show)
+pub struct SnapshotRecord { id: PersistenceId, seq: u64, head: Digest, hash: Digest, payload: str }
+
+@derive(Eq, Show)
+pub struct Position { last: u64, head: Digest }
+
+pub const JOURNAL_FORMAT: u64 = 1
+pub const MAX_ID_LEN: u64 = 128
+pub const MIN_KEY_LEN: u64 = 16
+pub const MAX_PAYLOAD_LEN: u64 = 1048576

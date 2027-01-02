@@ -1,0 +1,35 @@
+namespace actors4blood_persistence
+
+pub const AUDIT_ID: str = "audit"
+pub const AUDIT_FORMAT: u64 = 1
+
+pub enum AuditFact {
+    Core { record: actors4blood.EventRecord }
+    Stored { id: PersistenceId, first: u64, last: u64, head: Digest }
+    Recovered { id: PersistenceId, replayed: u64, snapshot: Option<u64>, head: Digest }
+    Repaired { id: PersistenceId, dropped: u64 }
+    SnapshotSkipped { id: PersistenceId, seq: u64 }
+    Corrupt { id: PersistenceId, seq: u64 }
+    Gap { dropped: u64 }
+}
+
+pub struct AuditEntry { seq: u64, fact: AuditFact }
+
+@derive(Copy, Eq, Show)
+pub struct AuditReport { entries: u64, gaps: u64, dropped: u64 }
+
+pub struct Audit { priv tap: u64 }
+
+pub layer EventSink.Audit: actors4blood.EventSink {
+    fn record(record: actors4blood.EventRecord) { }
+}
+
+pub fn AuditEntry.encode(entry: AuditEntry) -> Result<str, JournalError> { .Err(.NotImplemented) }
+
+pub fn AuditEntry.decode(text: str) -> Result<AuditEntry, JournalError> { .Err(.NotImplemented) }
+
+pub fn Audit.run<R: ?Discard>(
+    config: JournalConfig, start: Position, body: |Audit| -> R from {},
+) -> Result<(R, AuditReport), JournalError> needs { JournalStore, std.tasks.Tasks } { .Err(.NotImplemented) }
+
+pub fn Audit.record(a: Audit, move fact: AuditFact) -> Result<(), JournalError> { .Err(.NotImplemented) }

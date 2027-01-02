@@ -1,0 +1,48 @@
+namespace actors4blood_persistence
+
+pub const DEFAULT_STASH_CAPACITY: u64 = 64
+
+@derive(Copy, Eq, Show)
+pub struct PersistentConfig { snapshot_every: u64, stash_capacity: u64 }
+
+@derive(Copy, Eq, Show)
+pub struct Acked { first: u64, last: u64 }
+
+pub enum CommandFailure<X> { Rejected { error: X }, NotAttached, Overloaded, Failed { error: JournalError } }
+
+pub linear enum PersistentMsg<S, C, X> {
+    Attach { journal: Journal, recovered: Recovered<S>, config: PersistentConfig }
+    Command { cmd: C, ack: actors4blood.Reply<Result<Acked, CommandFailure<X>>> }
+    Stored { outcome: Persisted }
+}
+
+pub struct Hooks<S, C, E, X> {
+    decide: fn(S, move C) -> Result<Vec<E>, X>
+    encode: fn(E) -> str
+    replay: fn(move S, move Vec<E>) -> S
+    snapshot: fn(S) -> str
+}
+
+pub linear struct Persisting<S, C, E, X> { priv phase: u64 }
+
+pub fn PersistentConfig.standard() -> PersistentConfig { PersistentConfig { snapshot_every: 0, stash_capacity: DEFAULT_STASH_CAPACITY } }
+
+pub fn Persisting.detached<S, C, E, X>() -> Persisting<S, C, E, X> { Persisting { phase: 0 } }
+
+pub fn Persistence.wrap<S, C, X>(move outcome: Persisted) -> PersistentMsg<S, C, X> { .Stored { outcome } }
+
+pub fn Persistence.handle<S, C, E, X>(
+    move p: Persisting<S, C, E, X>, hooks: Hooks<S, C, E, X>, move msg: PersistentMsg<S, C, X>,
+) -> Result<actors4blood.Next<Persisting<S, C, E, X>>, actors4blood.ActorError> {
+    Persistence.dead_letter(move msg)
+    let Persisting { phase: _ } = move p
+    .Err(actors4blood.ActorError { reason: "NotImplemented" })
+}
+
+pub fn Persistence.dead_letter<S, C, X>(move msg: PersistentMsg<S, C, X>) -> () {
+    match move msg {
+        .Command { cmd: _, ack } => actors4blood.Reply.cancel(move ack),
+        .Attach { journal: _, recovered: _, config: _ } => { },
+        .Stored { outcome: _ } => { },
+    }
+}

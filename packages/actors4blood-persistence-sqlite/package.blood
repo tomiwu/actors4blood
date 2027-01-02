@@ -1,0 +1,10 @@
+Package {
+    name: "actors4blood_persistence_sqlite"
+    version: "0.3.0"
+    src: "src"
+    caps: [.Scheduler, .Fs]
+    deps: [
+        Dep { name: "actors4blood", caps: [.Scheduler] }
+        Dep { name: "actors4blood_persistence", caps: [.Scheduler, .Fs] }
+    ]
+}
