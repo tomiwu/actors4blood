@@ -40,10 +40,6 @@ priv fn codec() -> actors4blood.JsonCodec { actors4blood.JsonCodec { pretty: fal
 
 priv fn address() -> std.sys.SocketAddr { std.sys.SocketAddr.localhost(0) }
 
-priv fn same(inbound: Inbound<u64>) -> Inbound<u64> { inbound }
-
-priv fn same_datagram(datagram: Datagram<u64>) -> Datagram<u64> { datagram }
-
 priv fn connection() -> Connection { Connection { id: ConnId { value: 1 }, tap: 0 } }
 
 priv fn listener() -> Listener { Listener { tap: 0, port: 0 } }
@@ -57,7 +53,8 @@ priv fn listener_pending(move r: Result<Listener, NetError>) -> bool needs { std
     }
 }
 
-priv fn serve_is_pending(mut sys: actors4blood.System) -> bool needs { std.tasks.Tasks, std.sys.Net, actors4blood.EventSink } {
+priv fn serve_is_pending(mut sys: actors4blood.System) -> bool
+    needs { std.tasks.Tasks, std.sys.Net, actors4blood.EventSink } {
     match try actors4blood.System.spawn(mut sys, inbox_spec()) {
         .Ok(target) => listener_pending(Tcp.serve<Inbound<u64>, u64, actors4blood.JsonCodec>(
             address(), TcpConfig.standard(framing()), codec(), target, { move m => m })),
@@ -65,7 +62,8 @@ priv fn serve_is_pending(mut sys: actors4blood.System) -> bool needs { std.tasks
     }
 }
 
-priv fn connect_is_pending(mut sys: actors4blood.System) -> bool needs { std.tasks.Tasks, std.sys.Net, actors4blood.EventSink } {
+priv fn connect_is_pending(mut sys: actors4blood.System) -> bool
+    needs { std.tasks.Tasks, std.sys.Net, actors4blood.EventSink } {
     match try actors4blood.System.spawn(mut sys, inbox_spec()) {
         .Ok(target) => Tcp.connect<Inbound<u64>, u64, actors4blood.JsonCodec>(
             address(), TcpConfig.standard(framing()), codec(), target, { move m => m }) is .Err(.NotImplemented),
@@ -73,9 +71,12 @@ priv fn connect_is_pending(mut sys: actors4blood.System) -> bool needs { std.tas
     }
 }
 
-priv fn bind_is_pending(mut sys: actors4blood.System) -> bool needs { std.tasks.Tasks, std.sys.Net, actors4blood.EventSink } {
+priv fn bind_is_pending(mut sys: actors4blood.System) -> bool
+    needs { std.tasks.Tasks, std.sys.Net, actors4blood.EventSink } {
     match try actors4blood.System.spawn(mut sys, datagram_spec()) {
-        .Ok(target) => match move Udp.bind<Datagram<u64>, u64, actors4blood.JsonCodec>(address(), codec(), target, { move m => m }) {
+        .Ok(target) => match move Udp.bind<Datagram<u64>, u64, actors4blood.JsonCodec>(
+            address(), codec(), target, { move m => m },
+        ) {
             .Err(e) => e == .NotImplemented,
             .Ok(s) => { let _ = UdpSocket.close(move s); false },
         },
@@ -83,7 +84,9 @@ priv fn bind_is_pending(mut sys: actors4blood.System) -> bool needs { std.tasks.
     }
 }
 
-priv fn encode_is_pending() -> bool { Framing.encode<u64, actors4blood.JsonCodec>(framing(), codec(), 7) is .Err(.NotImplemented) }
+priv fn encode_is_pending() -> bool {
+    Framing.encode<u64, actors4blood.JsonCodec>(framing(), codec(), 7) is .Err(.NotImplemented)
+}
 
 priv fn feed_is_pending() -> bool {
     let d = FrameDecoder.new(framing())
@@ -108,9 +111,13 @@ priv fn send_to_is_pending() -> bool needs { std.tasks.Tasks } {
     pending
 }
 
-priv fn listener_close_is_pending() -> bool needs { std.tasks.Tasks } { Listener.close(listener()) == .Err(.NotImplemented) }
+priv fn listener_close_is_pending() -> bool needs { std.tasks.Tasks } {
+    Listener.close(listener()) == .Err(.NotImplemented)
+}
 
-priv fn socket_close_is_pending() -> bool needs { std.tasks.Tasks } { UdpSocket.close(socket()) == .Err(.NotImplemented) }
+priv fn socket_close_is_pending() -> bool needs { std.tasks.Tasks } {
+    UdpSocket.close(socket()) == .Err(.NotImplemented)
+}
 
 test "contract NET-1: encode writes a 4-byte big-endian length or a line end around the codec bytes and keeps the message [pending]" {
     assert encode_is_pending()
@@ -135,22 +142,34 @@ test "contract NET-5: the standard TCP configuration has 32 connections and 64 q
 }
 
 test "contract NET-6: serve and connect start pump tasks and give the results to the actor as messages [pending]" {
-    provide { std.sim.SimNet, std.sim.SimNetStore(), std.sim.SimClockStore(), std.sim.SimTapeStore(), std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } {
+    provide {
+        std.sim.SimNet, std.sim.SimNetStore(), std.sim.SimClockStore(), std.sim.SimTapeStore(),
+        std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard,
+    } {
         assert on_system(serve_is_pending)
         assert on_system(connect_is_pending)
     }
 }
 
 test "contract NET-7: the target gets Opened first, then the messages in receive order, then Closed once [pending]" {
-    provide { std.sim.SimNet, std.sim.SimNetStore(), std.sim.SimClockStore(), std.sim.SimTapeStore(), std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } { assert on_system(serve_is_pending) }
+    provide {
+        std.sim.SimNet, std.sim.SimNetStore(), std.sim.SimClockStore(), std.sim.SimTapeStore(),
+        std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard,
+    } { assert on_system(serve_is_pending) }
 }
 
 test "contract NET-8: a message that the target refuses stays in the pump and the pump reads no more bytes [pending]" {
-    provide { std.sim.SimNet, std.sim.SimNetStore(), std.sim.SimClockStore(), std.sim.SimTapeStore(), std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } { assert on_system(connect_is_pending) }
+    provide {
+        std.sim.SimNet, std.sim.SimNetStore(), std.sim.SimClockStore(), std.sim.SimTapeStore(),
+        std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard,
+    } { assert on_system(connect_is_pending) }
 }
 
 test "contract NET-9: the accept loop closes a connection above max_connections [pending]" {
-    provide { std.sim.SimNet, std.sim.SimNetStore(), std.sim.SimClockStore(), std.sim.SimTapeStore(), std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } { assert on_system(serve_is_pending) }
+    provide {
+        std.sim.SimNet, std.sim.SimNetStore(), std.sim.SimClockStore(), std.sim.SimTapeStore(),
+        std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard,
+    } { assert on_system(serve_is_pending) }
 }
 
 test "contract NET-10: try_send never waits and returns the message with Overloaded, Closed or Malformed [pending]" {
@@ -158,11 +177,17 @@ test "contract NET-10: try_send never waits and returns the message with Overloa
 }
 
 test "contract NET-11: close ends the pumps, writes the queued frames and counts the frames that it could not write [pending]" {
-    provide { std.sim.SimNet, std.sim.SimNetStore(), std.sim.SimClockStore(), std.sim.SimTapeStore(), std.tasks.Tasks.Deterministic } { assert listener_close_is_pending() }
+    provide {
+        std.sim.SimNet, std.sim.SimNetStore(), std.sim.SimClockStore(), std.sim.SimTapeStore(),
+        std.tasks.Tasks.Deterministic,
+    } { assert listener_close_is_pending() }
 }
 
 test "contract NET-12: bind gives each datagram to the target as one message, and counts each refused datagram [pending]" {
-    provide { std.sim.SimNet, std.sim.SimNetStore(), std.sim.SimClockStore(), std.sim.SimTapeStore(), std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } { assert on_system(bind_is_pending) }
+    provide {
+        std.sim.SimNet, std.sim.SimNetStore(), std.sim.SimClockStore(), std.sim.SimTapeStore(),
+        std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard,
+    } { assert on_system(bind_is_pending) }
 }
 
 test "contract NET-13: try_send_to never waits and returns the message with Overloaded, Closed or Malformed [pending]" {
@@ -170,5 +195,8 @@ test "contract NET-13: try_send_to never waits and returns the message with Over
 }
 
 test "contract NET-14: closing a UDP socket stops its pump and returns the report [pending]" {
-    provide { std.sim.SimNet, std.sim.SimNetStore(), std.sim.SimClockStore(), std.sim.SimTapeStore(), std.tasks.Tasks.Deterministic } { assert socket_close_is_pending() }
+    provide {
+        std.sim.SimNet, std.sim.SimNetStore(), std.sim.SimClockStore(), std.sim.SimTapeStore(),
+        std.tasks.Tasks.Deterministic,
+    } { assert socket_close_is_pending() }
 }

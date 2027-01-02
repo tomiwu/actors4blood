@@ -16,11 +16,11 @@ git -C "$repo" -c user.name=ci -c user.email=ci@example.invalid commit -q -m "co
 rev="$(git -C "$repo" rev-parse HEAD)"
 
 consume() {
-  local dir="$1" name app grants="" caps=".Scheduler"
+  local dir="$1" name app grants="" caps
   name="$(sed -n 's/^ *name: "\([a-z0-9_]*\)".*/\1/p' "$ROOT/$dir/package.blood" | head -1)"
+  caps="$(sed -n 's/^ *caps: \[\(.*\)\].*/\1/p' "$ROOT/$dir/package.blood" | head -1)"
   app="$tmp/consumer-$name"
   mkdir -p "$app/src"
-  [ "$name" != "actors4blood_net" ] || caps=".Scheduler, .Net"
   [ "$name" = "actors4blood" ] || grants="grants: [Grant { via: [\"$name\", \"actors4blood\"], source: .Git { url: \"file://$repo\", path: \"packages/actors4blood\" }, caps: [.Scheduler] }]"
   cat > "$app/package.blood" <<MANIFEST
 Package {

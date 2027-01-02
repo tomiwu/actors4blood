@@ -1,5 +1,5 @@
 ------------------------------ MODULE Stream ------------------------------
-\* One stream edge with a bounded buffer: demand, back-pressure and cancellation (contracts STR-3 to STR-9).
+\* One stream edge with a bounded buffer: demand, back-pressure and cancellation (contracts STR-4 to STR-10).
 \* The pump holds the unsent elements. The sink actor mailbox is the buffer. An element moves, so it has one place.
 EXTENDS Naturals, Sequences, FiniteSets
 

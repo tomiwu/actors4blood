@@ -17,6 +17,28 @@ STUB_MARKER = re.compile(r"\bNotImplemented\b")
 TESTKIT_PENDING_CALLS = [
     "Probe.spawn", "Probe.expect", "Probe.close", "run_until_idle(", "EventLog.take(",
 ]
+PENDING_CALLS = {
+    "packages/actors4blood-streams": {
+        "STR-2": ["Stream.run"], "STR-3": ["Stream.run"], "STR-4": ["Stream.run"], "STR-5": ["Stream.run"],
+        "STR-6": ["Stream.run"], "STR-7": ["Stream.run"], "STR-8": ["Running.wait"], "STR-9": ["Running.wait"],
+        "STR-10": ["Running.cancel"], "STR-11": ["Running.cancel"], "STR-12": ["Running.wait"],
+    },
+    "packages/actors4blood-net": {
+        "NET-1": ["Framing.encode"], "NET-2": ["FrameDecoder.feed"], "NET-3": ["FrameDecoder.feed"],
+        "NET-4": ["FrameDecoder.feed"], "NET-6": ["Tcp.serve", "Tcp.connect"], "NET-7": ["Tcp.serve"],
+        "NET-8": ["Tcp.connect"], "NET-9": ["Tcp.serve"], "NET-10": ["Connection.try_send"],
+        "NET-11": ["Listener.close"], "NET-12": ["Udp.bind"], "NET-13": ["UdpSocket.try_send_to"],
+        "NET-14": ["UdpSocket.close"],
+    },
+    "packages/actors4blood-agents": {
+        "AGT-2": ["Agent.spawn"], "AGT-3": ["Agent.spawn"], "AGT-5": ["Agent.tell"], "AGT-6": ["Agent.tell"],
+        "AGT-7": ["Agent.tell"], "AGT-8": ["Agent.tell"], "AGT-9": ["Agent.ask"], "AGT-10": ["Agent.ask"],
+        "AGT-11": ["Agent.spawn"], "AGT-12": ["Agent.tell"], "AGT-13": ["Directory.lookup"],
+    },
+}
+ITEM = re.compile(r"^(?:priv fn |test )", re.M)
+PRIV_FN = re.compile(r"^priv fn (\w+)", re.M)
+PENDING_TEST = re.compile(r'^test "contract ([A-Z]{3}-\d+):[^"]*\[pending\]"')
 PUB_ITEM = re.compile(r"^(?:pub (?:linear |shareable |extern )*(?:fn|struct|enum|trait|service|layer|const|type)\b|impl\b)")
 BODY_ITEM = re.compile(r"^(?:pub (?:shareable )?(?:trait|service)\b)")
 FENCE = re.compile(r"^```(\w*)\s*$")
@@ -179,12 +201,41 @@ def check_tests(texts):
     return errors
 
 
+def chunks(text):
+    starts = [m.start() for m in ITEM.finditer(text)] + [len(text)]
+    return [text[a:b] for a, b in zip(starts, starts[1:])]
+
+
+def expanded(text, block):
+    """The test text plus each priv helper that the test, or a helper, names."""
+    fns = {m.group(1): chunk for chunk in chunks(text) if (m := PRIV_FN.match(chunk))}
+    seen, out, changed = set(), block, True
+    while changed:
+        changed = False
+        for name, body in fns.items():
+            if name not in seen and re.search(rf"\b{name}\b", out):
+                seen.add(name)
+                out += body
+                changed = True
+    return out
+
+
 def pending_api_errors(package, files):
-    """Testkit contract tests must call the testkit API. A check of System.run is not a test of the testkit stub."""
-    if package != "packages/actors4blood-testkit":
-        return []
+    """A pending test must call the stub of its rule. A check of another stub is not a test of this rule."""
     text = "\n".join(files.values())
-    return [f"{package}: contract tests must call {name.rstrip('(')}" for name in TESTKIT_PENDING_CALLS if name not in text]
+    if package == "packages/actors4blood-testkit":
+        return [f"{package}: contract tests must call {name.rstrip('(')}"
+                for name in TESTKIT_PENDING_CALLS if name not in text]
+    calls = PENDING_CALLS.get(package, {})
+    errors = []
+    for chunk in chunks(text):
+        m = PENDING_TEST.match(chunk)
+        if not m:
+            continue
+        body = expanded(text, chunk)
+        errors += [f"{package}: pending contract {m.group(1)} must call {name}"
+                   for name in calls.get(m.group(1), []) if name not in body]
+    return errors
 
 
 def check_stub_markers(texts):

@@ -25,14 +25,17 @@ pub fn Stream.run<A: std.Portable + std.Storable, B: std.Portable + std.Storable
     .Err(NotStarted { source, sink, error: .NotImplemented })
 }
 
-pub fn Running.wait(move r: Running, timeout_ms: u64) -> Result<Waited, StreamError> needs { std.tasks.Tasks } {
+priv fn release_running(move r: Running) -> () {
     let Running { pump: _, token: _, report } = move r
     std.sync.Channel.release(move report)
+}
+
+pub fn Running.wait(move r: Running, timeout_ms: u64) -> Result<Waited, StreamError> needs { std.tasks.Tasks } {
+    release_running(move r)
     .Err(.NotImplemented)
 }
 
 pub fn Running.cancel(move r: Running) -> Result<StreamReport, StreamError> needs { std.tasks.Tasks } {
-    let Running { pump: _, token: _, report } = move r
-    std.sync.Channel.release(move report)
+    release_running(move r)
     .Err(.NotImplemented)
 }

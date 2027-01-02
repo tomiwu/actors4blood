@@ -17,6 +17,6 @@ pub fn UdpSocket.try_send_to<M, C: actors4blood.Codec<M>>(
 pub fn UdpSocket.port(s: UdpSocket) -> u16 { s.port }
 
 pub fn UdpSocket.close(move s: UdpSocket) -> Result<NetReport, NetError> needs { std.tasks.Tasks } {
-    let UdpSocket { tap, port } = move s
+    let UdpSocket { tap: _, port: _ } = move s
     .Err(.NotImplemented)
 }

@@ -1,7 +1,9 @@
 namespace actors4blood_net
 
 @derive(Copy, Eq, Show)
-pub enum NetError { Io, Closed, Timeout, Overloaded, InvalidConfig, FrameTooLarge, Malformed { at: u64 }, NotImplemented }
+pub enum NetError {
+    Io, Closed, Timeout, Overloaded, InvalidConfig, FrameTooLarge, Malformed { at: u64 }, NotImplemented
+}
 
 @derive(Copy, Eq, Show)
 pub struct ConnId { value: u64 }
