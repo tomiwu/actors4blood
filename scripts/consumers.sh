@@ -189,6 +189,19 @@ SOURCE
   echo "consumer ok: a wait result matches Pending and Done"
 }
 
+# DRV-10: a function that moves a linear generated message twice must not compile. The control moves it once.
+refuse_reuse() {
+  local app="$tmp/consumer-actors4blood_derive_reference"
+  cp "$ROOT/scripts/fixtures/move_message_once.blood" "$app/src/once.blood"
+  (cd "$app" && blood check) > "$tmp/once" 2>&1 || { cat "$tmp/once" >&2; echo "the control fixture does not compile" >&2; exit 1; }
+  rm "$app/src/once.blood"
+  cp "$ROOT/scripts/fixtures/reuse_message.blood" "$app/src/reuse.blood"
+  if (cd "$app" && blood check) > "$tmp/reuse" 2>&1; then echo "a reused linear message compiles" >&2; exit 1; fi
+  grep -q use_after_move "$tmp/reuse" || { cat "$tmp/reuse" >&2; exit 1; }
+  rm "$app/src/reuse.blood"
+  echo "consumer ok: a reused linear message does not compile"
+}
+
 count=0
 for pkg in "$ROOT"/packages/*/package.blood; do
   consume "packages/$(basename "$(dirname "$pkg")")"
@@ -200,3 +213,4 @@ consume_wait
 refuse_lost Reply "send(move h, 1u64)"
 refuse_lost Shared "release(move h)"
 refuse_lost Chunked "release(move h)"
+refuse_reuse

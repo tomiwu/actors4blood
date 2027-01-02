@@ -350,6 +350,30 @@ class ContractsTest(unittest.TestCase):
         self.assertEqual(k.check_stub_markers(done), [])
 
 
+class FixturesTest(unittest.TestCase):
+    def test_the_reuse_fixture_must_exist_and_run_in_the_consumers_script(self):
+        full = {
+            "scripts/fixtures/reuse_message.blood": "", "scripts/fixtures/move_message_once.blood": "",
+            "scripts/consumers.sh": "reuse_message.blood move_message_once.blood use_after_move",
+        }
+        self.assertEqual(k.check_fixtures(full), [])
+        self.assertTrue(k.check_fixtures({**full, "scripts/consumers.sh": "move_message_once.blood use_after_move"}))
+        self.assertTrue(k.check_fixtures({**full, "scripts/consumers.sh": "reuse_message.blood move_message_once.blood"}))
+        self.assertTrue(k.check_fixtures({"scripts/consumers.sh": full["scripts/consumers.sh"]}))
+
+    def test_the_repository_runs_its_fixtures(self):
+        texts = {f: repo_text(f) for f in [*k.FIXTURES, "scripts/consumers.sh"]}
+        self.assertEqual(k.check_fixtures(texts), [])
+
+    def test_a_pending_derive_test_must_call_the_stub_of_its_rule(self):
+        pkg = "packages/actors4blood-derive-reference"
+        bad = {f"{pkg}/src/x_contract_tests.blood": 'test "contract DRV-12: rule [pending]" { assert true }\n'}
+        self.assertEqual(len(k.pending_api_errors(pkg, bad)), 2)
+        good = {f"{pkg}/src/x_contract_tests.blood":
+                'test "contract DRV-12: rule [pending]" { assert Counter.Msg.encode(1) and Counter.Msg.decode(2) }\n'}
+        self.assertEqual(k.pending_api_errors(pkg, good), [])
+
+
 class StubRulesTest(unittest.TestCase):
     def test_library_code_must_not_panic_or_trap(self):
         for body in ["assert x", "panic(1)", "todo()", "x.unwrap()", "unreachable()"]:

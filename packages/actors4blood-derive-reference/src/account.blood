@@ -1,0 +1,88 @@
+namespace actors4blood_derive_reference
+
+@derive(Eq, Show, std.Json)
+pub struct AccountState { balance: u64 }
+
+@derive(Eq, Show)
+pub enum AccountError { Overdrawn { balance: u64, amount: u64 } }
+
+pub service Account {
+    fn deposit(state: AccountState, amount: u64) -> Vec<Account.Event>
+    fn withdraw(state: AccountState, amount: u64) -> Vec<Account.Event> fails { AccountError }
+    fn apply(move state: AccountState, move event: Account.Event) -> AccountState
+}
+
+pub layer Account.Live: Account {
+    fn deposit(state: AccountState, amount: u64) -> Vec<Account.Event> { [Account.Event.Deposit { amount }] }
+
+    fn withdraw(state: AccountState, amount: u64) -> Vec<Account.Event> fails { AccountError } {
+        if amount > state.balance {
+            fail AccountError.Overdrawn { balance: state.balance, amount }
+        } else {
+            [Account.Event.Withdraw { amount }]
+        }
+    }
+
+    fn apply(move state: AccountState, move event: Account.Event) -> AccountState {
+        match event {
+            .Deposit { amount } => AccountState { balance: state.balance + amount },
+            .Withdraw { amount } => AccountState { balance: state.balance - amount },
+        }
+    }
+}
+
+pub fn Account.migrate(
+    kind: actors4blood.RecordKind, from: u64, move json: std.json.Value,
+) -> Result<std.json.Value, actors4blood.MigrationError> {
+    .Ok(json)
+}
+
+@derive(Eq, Show)
+pub enum Account.Cmd { Deposit { amount: u64 }, Withdraw { amount: u64 } }
+
+@derive(Eq, Show)
+pub enum Account.Event { Deposit { amount: u64 }, Withdraw { amount: u64 } }
+
+pub fn Account.dispatch(state: AccountState, move cmd: Account.Cmd) -> Vec<Account.Event> needs { Account } fails { AccountError } {
+    match move cmd {
+        .Deposit { amount } => Account.deposit(state, amount),
+        .Withdraw { amount } => Account.withdraw(state, amount)?,
+    }
+}
+
+pub fn Account.replay(move state: AccountState, move events: Vec<Account.Event>) -> AccountState needs { Account } {
+    let pending = events
+    pending.reverse()
+    let current = state
+    while pending.len() > 0 {
+        match pending.try_pop() {
+            .Some(event) => { current = Account.apply(move current, move event) },
+            .None => { },
+        }
+    }
+    current
+}
+
+priv fn stub_record() -> actors4blood.RecordError {
+    .Migration { from: 0, error: actors4blood.MigrationError { reason: "NotImplemented" } }
+}
+
+pub fn Account.encode_event(event: Account.Event) -> str { "" }
+
+pub fn Account.decode_event(text: str) -> Result<Account.Event, actors4blood.RecordError> { .Err(stub_record()) }
+
+pub fn Account.snapshot(state: AccountState) -> str { "" }
+
+pub fn Account.restore(text: str) -> Result<AccountState, actors4blood.RecordError> { .Err(stub_record()) }
+
+pub fn Account.describe() -> actors4blood.ActorDescription {
+    actors4blood.ActorDescription {
+        actor: "Account",
+        operations: [
+            actors4blood.OperationInfo { name: "deposit", variant: "Deposit", kind: .Command },
+            actors4blood.OperationInfo { name: "withdraw", variant: "Withdraw", kind: .Command },
+        ],
+        events: ["Deposit", "Withdraw"],
+        schema: 1,
+    }
+}

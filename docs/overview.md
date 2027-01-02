@@ -1,6 +1,6 @@
 # Overview
 
-actors4blood is a workspace of small Blood packages. v0.1 contains the core package, the testkit, benchmarks and examples. The contracts and the stubs of the v0.2 packages (streams, net, agents) are in [contracts.md](contracts.md) and [ADR 0012](adr/0012-v0-2-contracts-streams-net-agents.md).
+actors4blood is a workspace of small Blood packages. v0.1 contains the core package, the testkit, benchmarks and examples. The contracts and the stubs of the v0.2 packages (streams, net, agents) and the contracts of the two derives (`Actor` and `Persistent`, section 12) are in [contracts.md](contracts.md) and [ADR 0012](adr/0012-v0-2-contracts-streams-net-agents.md) and [ADR 0020](adr/0020-derive-contracts.md).
 
 ```text
 sender --move message--> mailbox (bounded, 256) --> worker --> actor handler (move state, move message)
@@ -21,6 +21,7 @@ packages/
   actors4blood-streams/      v0.2
   actors4blood-net/          v0.2
   actors4blood-agents/       v0.2
+  actors4blood-derive-reference/ hand-written reference of the generated code of the derives (not published)
   actors4blood-persistence/  v0.3
   actors4blood-persistence-sqlite/ v0.3
   actors4blood-telemetry/    v0.4

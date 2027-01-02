@@ -716,3 +716,50 @@ test "contract SYS-6: run_ready handles the queued messages with inline tasks an
         assert ready == .None
     }
 }
+
+priv struct Service { n: u64 }
+
+impl Actor for Service { }
+
+impl Persistent for Service { }
+
+priv fn is_derive<T: Actor + Persistent>(t: T) -> bool { true }
+
+test "contract DRV-1: Actor and Persistent are traits of the core" {
+    assert is_derive(Service { n: 1 })
+}
+
+priv fn variant_of(op: str) -> Result<str, Refusal> { Derive.variant(op) }
+
+test "contract DRV-2: an operation name becomes an UpperCamel variant name" {
+    assert variant_of("add") == .Ok("Add")
+    assert variant_of("add_many") == .Ok("AddMany")
+    assert variant_of("add_1") == .Ok("Add1")
+    assert variant_of("Add") == .Err(.BadName { op: "Add" })
+    assert variant_of("add__one") == .Err(.BadName { op: "add__one" })
+    assert variant_of("_add") == .Err(.BadName { op: "_add" })
+    assert variant_of("add_") == .Err(.BadName { op: "add_" })
+    assert variant_of("1add") == .Err(.BadName { op: "1add" })
+    assert variant_of("") == .Err(.BadName { op: "" })
+}
+
+priv fn variants_of(kind: DeriveKind, ops: Vec<str>) -> Result<Vec<str>, Refusal> { Derive.variants(kind, ops) }
+
+test "contract DRV-3: the derive refuses names that clash, that are reserved or that are missing" {
+    assert variants_of(.Actor, ["add", "get_all"]) == .Ok(["Add", "GetAll"])
+    assert variants_of(.Actor, ["a1b", "a_1b", "a1_b"]) == .Err(.SameVariant { first: "a1b", second: "a_1b", variant: "A1b" })
+    assert variants_of(.Actor, ["add", "dispatch"]) == .Err(.Reserved { op: "dispatch" })
+    assert variants_of(.Actor, ["tell_add"]) == .Err(.Reserved { op: "tell_add" })
+    assert variants_of(.Actor, ["apply"]) == .Ok(["Apply"])
+    assert variants_of(.Persistent, ["deposit", "apply"]) == .Ok(["Deposit"])
+    assert variants_of(.Persistent, ["deposit"]) == .Err(.Missing { op: "apply" })
+    assert variants_of(.Persistent, ["snapshot", "apply"]) == .Err(.Reserved { op: "snapshot" })
+    assert variants_of(.Persistent, ["tell_add", "apply"]) == .Ok(["TellAdd"])
+}
+
+test "contract DRV-4: a description holds names and counts, never message content" {
+    let info = OperationInfo { name: "add", variant: "Add", kind: .Tell }
+    let d = ActorDescription { actor: "Counter", operations: [info], events: [], schema: 0 }
+    assert d.operations.len() == 1
+    assert d.operations[0].variant == "Add"
+}

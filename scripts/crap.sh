@@ -5,7 +5,7 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 THRESHOLD=6
-MEMBERS=(packages/actors4blood packages/actors4blood-testkit packages/actors4blood-streams packages/actors4blood-net packages/actors4blood-agents bench examples examples/hello-actors)
+MEMBERS=(packages/actors4blood packages/actors4blood-testkit packages/actors4blood-streams packages/actors4blood-net packages/actors4blood-agents packages/actors4blood-derive-reference bench examples examples/hello-actors)
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 

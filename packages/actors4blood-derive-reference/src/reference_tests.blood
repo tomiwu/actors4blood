@@ -1,0 +1,7 @@
+namespace actors4blood_derive_reference
+
+test "a stored handler gets its layer from provide inside its body" {
+    provide { std.tasks.PoolTasks, actors4blood.EventSink.Discard } {
+        assert on_actor(live, live_spec, { r => added_then_read(r) }) == .Some(.Some(7))
+    }
+}

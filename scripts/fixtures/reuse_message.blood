@@ -1,0 +1,7 @@
+namespace consumer
+
+pub fn reuse(mut state: actors4blood_derive_reference.CounterState, move msg: actors4blood_derive_reference.Counter.Msg) -> ()
+    needs { actors4blood_derive_reference.Counter } {
+    actors4blood_derive_reference.Counter.dispatch(mut state, move msg)
+    actors4blood_derive_reference.Counter.dispatch(mut state, move msg)
+}
