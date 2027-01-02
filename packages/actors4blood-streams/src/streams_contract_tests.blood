@@ -168,3 +168,25 @@ test "contract STR-13: identity passes each element unchanged" {
         .FilterMap { step: _ } => assert false,
     }
 }
+
+test "contract STR-14: a map and a filter stage change the elements and keep the source order" {
+    provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } {
+        assert on_stage(StreamConfig { capacity: 5 }, maps_in_order)
+        assert on_stage(StreamConfig { capacity: 5 }, filters_in_order)
+    }
+}
+
+test "contract STR-15: a stage uses one unit of demand for each element that it sends, and the source keeps the rest" {
+    provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } {
+        assert on_stage(StreamConfig { capacity: 2 }, stage_holds_source)
+        assert on_stage(StreamConfig { capacity: 2 }, skip_costs_no_demand)
+        assert on_stage(StreamConfig { capacity: 2 }, refused_mapped_stays_with_pump)
+    }
+}
+
+test "contract STR-16: a failing stage stops the stream, releases the unhandled elements and sends Failed last" {
+    provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } {
+        assert on_stage(StreamConfig { capacity: 5 }, fails_and_releases)
+        assert on_stage(StreamConfig { capacity: 5 }, failed_sends_nothing_more)
+    }
+}

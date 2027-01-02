@@ -1,4 +1,4 @@
 namespace actors4blood_streams
 
 @derive(Copy, Eq, Show)
-pub enum StreamError { ZeroCapacity, SpawnFailed, Timeout, NotImplemented }
+pub enum StreamError { ZeroCapacity, SpawnFailed, Timeout, StageFailed, NotImplemented }
