@@ -1,0 +1,40 @@
+namespace hello_actors
+
+priv fn restart_count(record: actors4blood.EventRecord) -> u64 {
+    if record.event is .Restarted { 1 } else { 0 }
+}
+
+test "the example counts, restarts the worker and stops" {
+    provide { std.tasks.PoolTasks, actors4blood_testkit.EventLog.Memory } {
+        let text = execute()?
+        let records = actors4blood_testkit.EventLog.take()?
+        assert text == report(Results { count: 5, before_failure: 5, after_failure: 0, worker_total: 60 },
+            actors4blood.ShutdownReport { stopped: 2, dead_letters: 0 })
+        assert records.fold(0u64, { n, r => n + restart_count(r) }) == 1
+    }
+}
+
+priv fn both(mut sys: actors4blood.System) -> Option<(actors4blood.Ref<CounterMsg>, actors4blood.Ref<WorkMsg>)>
+    needs { actors4blood.EventSink } {
+    match (try actors4blood.System.spawn(mut sys, counter()), try actors4blood.System.spawn(mut sys, worker())) {
+        (.Ok(c), .Ok(w)) => .Some((c, w)),
+        _ => .None,
+    }
+}
+
+test "messages to stopped actors fail and end their replies" {
+    provide { std.tasks.PoolTasks, actors4blood.EventSink.Discard } {
+        let (refs, _) = actors4blood.System.run(actors4blood.SystemConfig.standard(1, 1), roster, both)?
+        let .Some((c, w)) = refs else { return }
+        assert (try run_counter_demo(c)) is .Err(.SendFailed)
+        assert (try send_work(w, [1u64].to_vec())) is .Err(.SendFailed)
+        assert (try answer(
+            actors4blood.Ref.ask<CounterMsg, u64>(c, { move reply => CounterMsg.Get { reply } }, TIMEOUT_MS),
+            discard_counter)) is .Err(.AskFailed)
+        assert (try worker_status(w)) is .Err(.AskFailed)
+    }
+}
+
+test "unanswered asks fail" {
+    assert (try answer<CounterMsg>(.Err(.Unanswered { error: .Timeout }), discard_counter)) is .Err(.AskFailed)
+}

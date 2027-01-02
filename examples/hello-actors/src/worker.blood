@@ -1,0 +1,42 @@
+namespace hello_actors
+
+priv linear enum WorkMsg {
+    Add { numbers: Vec<u64> }
+    Status { reply: actors4blood.Reply<u64> }
+}
+
+priv fn discard_work(move msg: WorkMsg) -> () {
+    match move msg {
+        .Add { numbers: _ } => (),
+        .Status { reply } => actors4blood.Reply.cancel(move reply),
+    }
+}
+
+priv fn process(total: u64, move numbers: Vec<u64>) -> Result<actors4blood.Next<u64>, actors4blood.ActorError> {
+    if numbers.len() == 0 {
+        return .Err(actors4blood.ActorError { reason: "empty job" })
+    }
+    .Ok(.Continue { state: numbers.fold(total, { sum, n => sum + n }) })
+}
+
+priv fn on_work(move total: u64, move msg: WorkMsg) -> Result<actors4blood.Next<u64>, actors4blood.ActorError> {
+    match move msg {
+        .Add { numbers } => process(total, move numbers),
+        .Status { reply } => {
+            get(total, move reply)
+            .Ok(.Continue { state: total })
+        },
+    }
+}
+
+// A restart calls zero() again. The worker then has a new total of 0.
+priv fn worker() -> actors4blood.ActorSpec<u64, WorkMsg> {
+    actors4blood.ActorSpec {
+        supervision: actors4blood.Supervision.restarting(
+            actors4blood.RestartLimit { max: 3, window_ms: 60000 }
+        ),
+        ..actors4blood.ActorSpec.new("worker", zero, on_work, discard_work)
+    }
+}
+
+priv fn run_worker(a: actors4blood.Activation) -> actors4blood.Outcome { a.run(worker()) }

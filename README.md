@@ -11,6 +11,10 @@ Status: in development. There is no release yet. See [docs/PRD.md](docs/PRD.md) 
 - Actors that run in parallel on named execution contexts.
 - Later versions add streams, network adapters, agents, persistence and telemetry.
 
+## Example
+
+[examples/hello-actors](examples/hello-actors/README.md) is a small program with a counter and a supervised worker.
+
 ## Requirements
 
 - Blood 0.0.30

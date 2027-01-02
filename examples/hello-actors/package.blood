@@ -1,0 +1,9 @@
+Package {
+    name: "hello_actors"
+    version: "0.1.0"
+    src: "src"
+    entry: "hello_actors.main"
+    caps: [.Stdio, .Scheduler]
+    deps: [Dep { name: "actors4blood", caps: [.Scheduler] }]
+    test_deps: [Dep { name: "actors4blood_testkit", caps: [.Scheduler] }]
+}
