@@ -1,0 +1,218 @@
+namespace actors4blood_net
+
+priv const RECV_CHUNK: u64 = 4096
+priv const MAX_CONNECTIONS_LIMIT: u64 = 100
+priv const TELL_WAIT_MS: u64 = 50
+
+@derive(Copy)
+priv struct Counts { report: NetReport, open: u64, next_id: u64 }
+
+priv struct Wire<A, C> { framing: Framing, codec: C, target: actors4blood.Ref<A> }
+
+@derive(Copy)
+priv enum OpenNotice { Send, Skip }
+
+priv fn new_counts() -> Counts { Counts { report: NetReport { frames_in: 0, frames_out: 0, refused: 0 }, open: 0, next_id: 1 } }
+
+priv fn valid(c: TcpConfig) -> bool {
+    c.max_connections >= 1 && c.max_connections <= MAX_CONNECTIONS_LIMIT && c.out_capacity >= 1
+}
+
+priv fn refused(counts: std.sync.Mutex<Counts>) -> () { counts.with({ c => c.report.refused = c.report.refused + 1 }) }
+
+priv fn open_outbox(queue: std.sync.Channel<std.bytes.Bytes>) -> Option<u64> {
+    match move std.hot.try_box_new_shared<std.sync.Sink<std.bytes.Bytes>>(queue.sink()) {
+        .Ok(tap) => .Some(tap),
+        .Err(sink) => {
+            std.sync.Sink.release(move sink)
+            .None
+        },
+    }
+}
+
+priv fn enqueue(tap: u64, move frame: std.bytes.Bytes) -> Result<(), NetError> {
+    let sent = std.hot.try_with_box<std.sync.Sink<std.bytes.Bytes>, Result<(), NetError>>(tap, { s =>
+        match move s.try_send(move frame) {
+            .Ok(_) => .Ok(()),
+            .Err(.Full { item: _ }) => .Err(.Overloaded),
+            .Err(.Closed { item: _ }) => .Err(.Closed),
+        }
+    })
+    sent ?? .Err(.Closed)
+}
+
+priv fn announce<A: std.Portable + std.Storable>(
+    target: actors4blood.Ref<A>, counts: std.sync.Mutex<Counts>, move msg: A,
+) -> bool needs { std.tasks.Tasks } {
+    loop (pending: A = move msg) {
+        match actors4blood.Ref.tell(target, move pending, TELL_WAIT_MS) {
+            .Ok(_) => break true,
+            .Err(rejected) => if rejected.reason is .Full && !std.tasks.scope_cancelled() {
+                continue(rejected.msg)
+            } else {
+                refused(counts)
+                break false
+            },
+        }
+    }
+}
+
+priv fn deliver<A: std.Portable + std.Storable + std.Shareable, M: std.Portable + std.Storable + std.Shareable, C: actors4blood.Codec<M> + std.Shareable>(
+    w: Wire<A, C>, wrap: fn(move Inbound<M>) -> A, counts: std.sync.Mutex<Counts>, conn: ConnId, move msgs: Vec<M>,
+) -> bool needs { std.tasks.Tasks } {
+    for msg in move msgs {
+        counts.with({ c => c.report.frames_in = c.report.frames_in + 1 })
+        if !announce(w.target, counts, wrap(.Message { conn, msg })) { return false }
+    }
+    true
+}
+
+priv fn recv_end(got: Result<u64, std.sys.IoError>) -> Option<CloseReason> needs { std.tasks.Tasks } {
+    match got {
+        .Err(_) => .Some(if std.tasks.scope_cancelled() { .Cancelled } else { .Failed }),
+        .Ok(0) => .Some(.Eof),
+        .Ok(_) => .None,
+    }
+}
+
+priv fn feed_end<A: std.Portable + std.Storable + std.Shareable, M: std.Portable + std.Storable + std.Shareable, C: actors4blood.Codec<M> + std.Shareable>(
+    w: Wire<A, C>, wrap: fn(move Inbound<M>) -> A, counts: std.sync.Mutex<Counts>, conn: ConnId, move decoded: Decoded<M>,
+) -> Option<CloseReason> needs { std.tasks.Tasks } {
+    if !deliver(w, wrap, counts, conn, decoded.messages) { .Some(.Cancelled) }
+    else if decoded.error is .Some(_) { .Some(.Failed) }
+    else { .None }
+}
+
+priv fn read_loop<A: std.Portable + std.Storable + std.Shareable, M: std.Portable + std.Storable + std.Shareable, C: actors4blood.Codec<M> + std.Shareable>(
+    fd: std.os.Fd, w: Wire<A, C>, wrap: fn(move Inbound<M>) -> A, conn: ConnId, counts: std.sync.Mutex<Counts>,
+) -> CloseReason needs { std.sys.Net, std.tasks.Tasks } {
+    let decoder = FrameDecoder.new(w.framing)
+    let buf = std.bytes.Bytes.with_capacity(RECV_CHUNK)
+    loop {
+        buf.clear()
+        if recv_end(try std.sys.Net.recv_upto(fd, mut buf, RECV_CHUNK)) is .Some(reason) { break reason }
+        let decoded = FrameDecoder.feed<M, C>(mut decoder, w.codec, buf.view_of())
+        if feed_end(w, wrap, counts, conn, move decoded) is .Some(reason) { break reason }
+    }
+}
+
+priv fn write_loop(fd: std.os.Fd, queue: std.sync.Channel<std.bytes.Bytes>, counts: std.sync.Mutex<Counts>) -> ()
+    needs { std.sys.Net } {
+    while (try queue.recv()) is .Ok(frame) {
+        match try std.sys.Net.send(fd, frame.view_of()) {
+            .Ok(_) => counts.with({ c => c.report.frames_out = c.report.frames_out + 1 }),
+            .Err(_) => {
+                std.sync.Channel.close(queue)
+                refused(counts)
+            },
+        }
+    }
+}
+
+priv fn close_outbox(tap: u64, move queue: std.sync.Channel<std.bytes.Bytes>) -> () {
+    if std.hot.try_box_take<std.sync.Sink<std.bytes.Bytes>>(tap) is .Some(sink) { std.sync.Sink.release(move sink) }
+    std.sync.Channel.release(move queue)
+}
+
+priv fn read_pump<A: std.Portable + std.Storable + std.Shareable, M: std.Portable + std.Storable + std.Shareable, C: actors4blood.Codec<M> + std.Shareable>(
+    fd: std.os.Fd, w: Wire<A, C>, wrap: fn(move Inbound<M>) -> A, conn: Connection, queue: std.sync.Channel<std.bytes.Bytes>, opens: OpenNotice,
+    counts: std.sync.Mutex<Counts>,
+) -> CloseReason needs { std.sys.Net, std.tasks.Tasks } {
+    let reason = match opens {
+        .Send => if announce(w.target, counts, wrap(.Opened { conn })) { read_loop<A, M, C>(fd, w, wrap, conn.id, counts) } else { .Cancelled },
+        .Skip => read_loop<A, M, C>(fd, w, wrap, conn.id, counts),
+    }
+    std.sync.Channel.close(queue)
+    reason
+}
+
+priv fn announce_closed<A: std.Portable + std.Storable + std.Shareable, M: std.Portable + std.Storable + std.Shareable, C: actors4blood.Codec<M> + std.Shareable>(
+    w: Wire<A, C>, wrap: fn(move Inbound<M>) -> A, conn: ConnId, reason: CloseReason, counts: std.sync.Mutex<Counts>,
+) -> () needs { std.tasks.Tasks } {
+    let _ = announce(w.target, counts, wrap(.Closed { conn, reason }))
+}
+
+priv fn run_connection<A: std.Portable + std.Storable + std.Shareable, M: std.Portable + std.Storable + std.Shareable, C: actors4blood.Codec<M> + std.Shareable>(
+    fd: std.os.Fd, w: Wire<A, C>, wrap: fn(move Inbound<M>) -> A, conn: Connection, queue: std.sync.Channel<std.bytes.Bytes>,
+    counts: std.sync.Mutex<Counts>,
+) -> () needs { std.sys.Net, std.tasks.Tasks } {
+    let reason = scope {
+        let writer = fork { write_loop(fd, queue, counts) }
+        let reason = read_pump<A, M, C>(fd, w, wrap, conn, queue, .Send, counts)
+        std.tasks.Task.join_ok(move writer)
+        reason
+    }
+    announce_closed<A, M, C>(w, wrap, conn.id, reason, counts)
+}
+
+priv fn admit(counts: std.sync.Mutex<Counts>, limit: u64) -> bool {
+    counts.with({ c =>
+        let room = c.open < limit
+        if room { c.open = c.open + 1 } else { c.report.refused = c.report.refused + 1 }
+        room
+    })
+}
+
+priv fn next_id(counts: std.sync.Mutex<Counts>) -> ConnId {
+    counts.with({ c =>
+        c.next_id = c.next_id + 1
+        ConnId { value: c.next_id - 1 }
+    })
+}
+
+priv fn serve_conn<A: std.Portable + std.Storable + std.Shareable, M: std.Portable + std.Storable + std.Shareable, C: actors4blood.Codec<M> + std.Shareable>(
+    move fd: std.os.Fd, config: TcpConfig, w: Wire<A, C>, wrap: fn(move Inbound<M>) -> A, counts: std.sync.Mutex<Counts>,
+) -> () needs { std.sys.Net, std.tasks.Tasks } {
+    let queue = std.sync.Channel.new<std.bytes.Bytes>(config.out_capacity)
+    match open_outbox(queue) {
+        .Some(tap) => {
+            let conn = Connection { id: next_id(counts), tap, framing: config.framing }
+            run_connection<A, M, C>(fd, w, wrap, conn, queue, counts)
+            close_outbox(tap, move queue)
+        },
+        .None => {
+            refused(counts)
+            std.sync.Channel.release(move queue)
+        },
+    }
+    std.sys.Net.close_quiet(move fd)
+    counts.with({ c => c.open = c.open - 1 })
+}
+
+priv fn drop_admitted(counts: std.sync.Mutex<Counts>, move fd: std.os.Fd) -> () needs { std.sys.Net } {
+    std.sys.Net.close_quiet(move fd)
+    refused(counts)
+    counts.with({ c => c.open = c.open - 1 })
+}
+
+priv fn worker<A: std.Portable + std.Storable + std.Shareable, M: std.Portable + std.Storable + std.Shareable, C: actors4blood.Codec<M> + std.Shareable>(
+    inbox: std.sync.Channel<std.os.Fd>, config: TcpConfig, w: Wire<A, C>, wrap: fn(move Inbound<M>) -> A, counts: std.sync.Mutex<Counts>,
+) -> () needs { std.sys.Net, std.tasks.Tasks } {
+    while (try inbox.recv()) is .Ok(fd) { serve_conn<A, M, C>(move fd, config, w, wrap, counts) }
+}
+
+priv fn dispatch(
+    listener: std.os.Fd, limit: u64, inbox: std.sync.Channel<std.os.Fd>, counts: std.sync.Mutex<Counts>,
+) -> () needs { std.sys.Net } {
+    while (try std.sys.Net.accept(listener)) is .Ok(fd) {
+        if admit(counts, limit) {
+            match move inbox.send(move fd) {
+                .Ok(_) => { },
+                .Err(.Full { item }) | .Err(.Closed { item }) => drop_admitted(counts, move item),
+            }
+        } else { std.sys.Net.close_quiet(move fd) }
+    }
+}
+
+priv fn with_workers<A: std.Portable + std.Storable + std.Shareable, M: std.Portable + std.Storable + std.Shareable, C: actors4blood.Codec<M> + std.Shareable, R: ?Discard>(
+    left: u64, inbox: std.sync.Channel<std.os.Fd>, config: TcpConfig, w: Wire<A, C>, wrap: fn(move Inbound<M>) -> A,
+    counts: std.sync.Mutex<Counts>, leaf: || -> R from {},
+) -> R from {} needs { std.sys.Net, std.tasks.Tasks } {
+    if left == 0 { return leaf() }
+    scope {
+        let worker = fork { worker<A, M, C>(inbox, config, w, wrap, counts) }
+        let result = with_workers<A, M, C, R>(left - 1, inbox, config, w, wrap, counts, leaf)
+        std.tasks.Task.cancel(move worker)
+        result
+    }
+}

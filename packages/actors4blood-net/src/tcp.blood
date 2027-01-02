@@ -4,7 +4,7 @@ namespace actors4blood_net
 pub struct TcpConfig { framing: Framing, max_connections: u64, out_capacity: u64 }
 
 @derive(Copy, Eq, Show)
-pub struct Connection { priv id: ConnId, priv tap: u64 }
+pub struct Connection { priv id: ConnId, priv tap: u64, priv framing: Framing }
 
 pub enum Inbound<M> {
     Opened { conn: Connection }
@@ -12,7 +12,8 @@ pub enum Inbound<M> {
     Closed { conn: ConnId, reason: CloseReason }
 }
 
-pub linear struct Listener { priv tap: u64, priv port: u16 }
+@derive(Copy, Eq, Show)
+pub struct Listener { priv port: u16 }
 
 pub fn TcpConfig.standard(framing: Framing) -> TcpConfig {
     TcpConfig { framing, max_connections: DEFAULT_MAX_CONNECTIONS, out_capacity: DEFAULT_OUT_CAPACITY }
@@ -20,28 +21,89 @@ pub fn TcpConfig.standard(framing: Framing) -> TcpConfig {
 
 pub fn Connection.id(c: Connection) -> ConnId { c.id }
 
-pub fn Tcp.serve<A: std.Portable + std.Storable, M: std.Portable + std.Storable, C: actors4blood.Codec<M>>(
-    addr: std.sys.SocketAddr, config: TcpConfig, codec: C, target: actors4blood.Ref<A>, wrap: fn(move Inbound<M>) -> A,
-) -> Result<Listener, NetError> needs { std.sys.Net, std.tasks.Tasks } {
-    .Err(.NotImplemented)
+pub fn Listener.port(l: Listener) -> u16 { l.port }
+
+priv fn accepting<R: ?Discard>(
+    fd: std.os.Fd, config: TcpConfig, inbox: std.sync.Channel<std.os.Fd>, counts: std.sync.Mutex<Counts>, port: u16, body: |Listener| -> R from {},
+) -> R from {} needs { std.sys.Net, std.tasks.Tasks } {
+    scope {
+        let acceptor = fork { dispatch(fd, config.max_connections, inbox, counts) }
+        let result = body(Listener { port })
+        std.tasks.Task.cancel(move acceptor)
+        std.sync.Channel.close(inbox)
+        result
+    }
 }
 
-pub fn Tcp.connect<A: std.Portable + std.Storable, M: std.Portable + std.Storable, C: actors4blood.Codec<M>>(
-    addr: std.sys.SocketAddr, config: TcpConfig, codec: C, target: actors4blood.Ref<A>, wrap: fn(move Inbound<M>) -> A,
-) -> Result<Connection, NetError> needs { std.sys.Net, std.tasks.Tasks } {
-    .Err(.NotImplemented)
+pub fn Tcp.serve<A: std.Portable + std.Storable + std.Shareable, M: std.Portable + std.Storable + std.Shareable, C: actors4blood.Codec<M> + std.Shareable, R: ?Discard>(
+    addr: std.sys.SocketAddr, config: TcpConfig, move codec: C, target: actors4blood.Ref<A>, wrap: fn(move Inbound<M>) -> A,
+    body: |Listener| -> R from {},
+) -> Result<(R, NetReport), NetError> needs { std.sys.Net, std.tasks.Tasks } {
+    if !valid(config) { return .Err(.InvalidConfig) }
+    let fd = (try std.sys.Net.listen(addr, std.sys.ListenOptions { })).map_err({ move _e => NetError.Io })?
+    let port = match try std.sys.Net.local_port(fd) {
+        .Ok(p) => p,
+        .Err(_) => {
+            std.sys.Net.close_quiet(move fd)
+            return .Err(.Io)
+        },
+    }
+    let counts = std.sync.Mutex.new(new_counts())
+    let wire = Wire { framing: config.framing, codec, target }
+    let inbox = std.sync.Channel.new<std.os.Fd>(0)
+    let result = with_workers<A, M, C, R>(config.max_connections, inbox, config, wire, wrap, counts, { => accepting(fd, config, inbox, counts, port, body) })
+    std.sync.Channel.close_drain(move inbox) { move pending => std.sys.Net.close_quiet(move pending) }
+    std.sys.Net.close_quiet(move fd)
+    .Ok((result, std.sync.Mutex.into_inner(move counts).report))
+}
+
+pub fn Tcp.connect<A: std.Portable + std.Storable + std.Shareable, M: std.Portable + std.Storable + std.Shareable, C: actors4blood.Codec<M> + std.Shareable, R: ?Discard>(
+    addr: std.sys.SocketAddr, config: TcpConfig, move codec: C, target: actors4blood.Ref<A>, wrap: fn(move Inbound<M>) -> A,
+    body: |Connection| -> R from {},
+) -> Result<(R, NetReport), NetError> needs { std.sys.Net, std.tasks.Tasks } {
+    if !valid(config) { return .Err(.InvalidConfig) }
+    let fd = (try std.sys.Net.connect(addr, .None)).map_err({ move _e => NetError.Io })?
+    let counts = std.sync.Mutex.new(new_counts())
+    let wire = Wire { framing: config.framing, codec, target }
+    let queue = std.sync.Channel.new<std.bytes.Bytes>(config.out_capacity)
+    let tap = match open_outbox(queue) {
+        .Some(tap) => tap,
+        .None => {
+            std.sync.Channel.release(move queue)
+            std.sys.Net.close_quiet(move fd)
+            let _ = std.sync.Mutex.into_inner(move counts)
+            return .Err(.Io)
+        },
+    }
+    let conn = Connection { id: ConnId { value: 0 }, tap, framing: config.framing }
+    let result = scope {
+        let writer = fork { write_loop(fd, queue, counts) }
+        let reader = fork { read_pump<A, M, C>(fd, wire, wrap, conn, queue, .Skip, counts) }
+        let result = body(conn)
+        Connection.close(conn)
+        std.tasks.Task.join_ok(move writer)
+        let reason = if std.tasks.Task.is_finished(reader) { std.tasks.Task.join_ok(move reader) } else {
+            std.tasks.Task.cancel(move reader)
+            CloseReason.Cancelled
+        }
+        announce_closed<A, M, C>(wire, wrap, conn.id, reason, counts)
+        result
+    }
+    close_outbox(tap, move queue)
+    std.sys.Net.close_quiet(move fd)
+    .Ok((result, std.sync.Mutex.into_inner(move counts).report))
 }
 
 pub fn Connection.try_send<M, C: actors4blood.Codec<M>>(c: Connection, codec: C, move msg: M) -> Result<(), Unsent<M>> {
-    .Err(Unsent { msg, error: .NotImplemented })
+    match Framing.encode(c.framing, codec, msg) {
+        .Err(error) => .Err(Unsent { msg, error }),
+        .Ok(frame) => match enqueue(c.tap, move frame) {
+            .Ok(_) => .Ok(()),
+            .Err(error) => .Err(Unsent { msg, error }),
+        },
+    }
 }
 
 pub fn Connection.close(move c: Connection) -> () {
-}
-
-pub fn Listener.port(l: Listener) -> u16 { l.port }
-
-pub fn Listener.close(move l: Listener) -> Result<NetReport, NetError> needs { std.tasks.Tasks } {
-    let Listener { tap: _, port: _ } = move l
-    .Err(.NotImplemented)
+    let _ = std.hot.try_with_box<std.sync.Sink<std.bytes.Bytes>, ()>(c.tap, { s => std.sync.Sink.close(s) })
 }

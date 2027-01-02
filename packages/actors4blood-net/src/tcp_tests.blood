@@ -1,0 +1,374 @@
+namespace actors4blood_net
+
+@derive(Copy, Eq, Show)
+priv enum Seen {
+    Opened { conn: ConnId }
+    Got { conn: ConnId, n: u64 }
+    Closed { conn: ConnId, reason: CloseReason }
+}
+
+priv const GREETING: u64 = 1000
+priv const POLLS: u64 = 400
+priv const POLL_MS: i64 = 5
+
+priv fn framing() -> Framing { .LengthPrefixed { max_len: 1024 } }
+
+priv fn codec() -> actors4blood.JsonCodec { actors4blood.JsonCodec { pretty: false } }
+
+priv fn standard() -> TcpConfig { TcpConfig.standard(framing()) }
+
+priv fn seen(m: Inbound<u64>) -> Seen {
+    match m {
+        .Opened { conn } => .Opened { conn: Connection.id(conn) },
+        .Message { conn, msg } => .Got { conn, n: msg },
+        .Closed { conn, reason } => .Closed { conn, reason },
+    }
+}
+
+priv fn record(tape: u64, s: Seen) -> () { std.hot.with_box_mut<Vec<Seen>, ()>(tape, { log => log.push(s) }) }
+
+priv fn greet(m: Inbound<u64>) -> () {
+    if m is .Opened { conn } { let _ = Connection.try_send<u64, actors4blood.JsonCodec>(conn, codec(), GREETING) }
+}
+
+priv fn no_tape() -> Result<u64, actors4blood.ActorError> { .Ok(0) }
+
+priv fn note(move tape: u64, move m: Inbound<u64>) -> Result<actors4blood.Next<u64>, actors4blood.ActorError> {
+    record(tape, seen(m))
+    .Ok(.Continue { state: tape })
+}
+
+priv fn note_and_greet(move tape: u64, move m: Inbound<u64>) -> Result<actors4blood.Next<u64>, actors4blood.ActorError> {
+    greet(m)
+    note(tape, m)
+}
+
+priv fn lost(move _m: Inbound<u64>) -> () { }
+
+priv fn noter(move name: str, capacity: u64) -> actors4blood.ActorSpec<u64, Inbound<u64>> {
+    let spec = actors4blood.ActorSpec.new(name, no_tape, note, lost)
+    spec.capacity = capacity
+    spec
+}
+
+priv fn greeter() -> actors4blood.ActorSpec<u64, Inbound<u64>> {
+    actors4blood.ActorSpec.new("server", no_tape, note_and_greet, lost)
+}
+
+@derive(Copy, Eq, Show)
+priv enum Target { Greeting, Tight }
+
+priv fn server_spec(t: Target) -> actors4blood.ActorSpec<u64, Inbound<u64>> {
+    match t {
+        .Greeting => greeter(),
+        .Tight => noter("server", 1),
+    }
+}
+
+priv fn tcp_roster(mut r: actors4blood.Roster) -> () {
+    r.add("server", { a => a.run(greeter()) })
+    r.add("client", { a => a.run(noter("client", 16)) })
+}
+
+priv fn tight_roster(mut r: actors4blood.Roster) -> () {
+    r.add("server", { a => a.run(noter("server", 1)) })
+    r.add("client", { a => a.run(noter("client", 16)) })
+}
+
+priv struct Pair { server: actors4blood.Ref<Inbound<u64>>, client: actors4blood.Ref<Inbound<u64>>, stape: u64, ctape: u64 }
+
+priv fn spawn_pair(mut sys: actors4blood.System, target: Target, stape: u64, ctape: u64) -> Option<Pair>
+    needs { actors4blood.EventSink } {
+    let .Ok(s) = try actors4blood.System.spawn_with(mut sys, server_spec(target), stape) else { return .None }
+    let .Ok(c) = try actors4blood.System.spawn_with(mut sys, noter("client", 16), ctape) else { return .None }
+    .Some(Pair { server: s, client: c, stape, ctape })
+}
+
+priv fn run_pair(roster: (mut actors4blood.Roster) -> (), target: Target, check: (Pair) -> bool) -> bool
+    needs { std.tasks.Tasks, std.sys.Net, actors4blood.EventSink } {
+    let stape = std.hot.box_new_shared<Vec<Seen>>([])
+    let ctape = std.hot.box_new_shared<Vec<Seen>>([])
+    let passed = match try actors4blood.System.run(actors4blood.SystemConfig.standard(2, 1), roster, { mut sys =>
+        match spawn_pair(mut sys, target, stape, ctape) {
+            .Some(pair) => check(pair),
+            .None => false,
+        }
+    }) {
+        .Ok((passed, _)) => passed,
+        .Err(_) => false,
+    }
+    std.hot.box_drop<Vec<Seen>>(stape)
+    std.hot.box_drop<Vec<Seen>>(ctape)
+    passed
+}
+
+priv fn with_pair(target: Target, check: (Pair) -> bool) -> bool
+    needs { std.tasks.Tasks, std.sys.Net, actors4blood.EventSink } {
+    match target {
+        .Greeting => run_pair(tcp_roster, target, check),
+        .Tight => run_pair(tight_roster, target, check),
+    }
+}
+
+priv fn tape_of(tape: u64) -> Vec<Seen> { std.hot.with_box<Vec<Seen>, Vec<Seen>>(tape, { log => log.clone() }) }
+
+priv fn wait_until(tape: u64, want: Vec<Seen>) -> bool needs { std.tasks.Tasks } {
+    for _ in 0..POLLS {
+        if tape_of(tape) == want { return true }
+        if (try std.tasks.sleep(std.time.millis(POLL_MS))) is .Err(_) { return false }
+    }
+    false
+}
+
+priv fn at(port: u16) -> std.sys.SocketAddr { std.sys.SocketAddr.localhost(port) }
+
+priv fn serve_with(pair: Pair, config: TcpConfig, body: |Listener| -> bool from {})
+    -> Result<(bool, NetReport), NetError> needs { std.tasks.Tasks, std.sys.Net } {
+    Tcp.serve<Inbound<u64>, u64, actors4blood.JsonCodec, bool>(at(0), config, codec(), pair.server, { move m => m }, body)
+}
+
+priv fn client_to(pair: Pair, l: Listener, body: |Connection| -> bool from {}) -> Result<(bool, NetReport), NetError>
+    needs { std.tasks.Tasks, std.sys.Net } {
+    Tcp.connect<Inbound<u64>, u64, actors4blood.JsonCodec, bool>(at(Listener.port(l)), standard(), codec(), pair.client, { move m => m }, body)
+}
+
+priv fn send_range(c: Connection, from: u64, to: u64) -> bool {
+    for n in from..to {
+        loop {
+            match try_send_u64(c, n) {
+                .Ok(_) => break,
+                .Err(unsent) => if unsent.error != .Overloaded { return false },
+            }
+        }
+    }
+    true
+}
+
+priv fn plus(move seen: Vec<Seen>, last: Seen) -> Vec<Seen> {
+    seen.push(last)
+    seen
+}
+
+priv fn server_saw_three(conn: ConnId) -> Vec<Seen> {
+    [.Opened { conn }, .Got { conn, n: 1 }, .Got { conn, n: 2 }, .Got { conn, n: 3 }]
+}
+
+priv fn client_heard_greeting() -> Vec<Seen> { [.Got { conn: ConnId { value: 0 }, n: GREETING }] }
+
+priv fn exchange(pair: Pair, l: Listener) -> bool needs { std.tasks.Tasks, std.sys.Net } {
+    let one = ConnId { value: 1 }
+    let client = client_to(pair, l, { c =>
+        send_range(c, 1, 4) && wait_until(pair.stape, server_saw_three(one)) && wait_until(pair.ctape, client_heard_greeting())
+    })
+    match client {
+        .Ok((sent, report)) => sent && report == NetReport { frames_in: 1, frames_out: 3, refused: 0 } &&
+            wait_until(pair.stape, plus(server_saw_three(one), .Closed { conn: one, reason: .Eof })) &&
+            tape_of(pair.ctape) == plus(client_heard_greeting(), .Closed { conn: ConnId { value: 0 }, reason: .Cancelled }),
+        .Err(_) => false,
+    }
+}
+
+priv fn loopback_exchange(pair: Pair) -> bool needs { std.tasks.Tasks, std.sys.Net } {
+    match serve_with(pair, standard(), { l => exchange(pair, l) }) {
+        .Ok((done, report)) => done && report == NetReport { frames_in: 3, frames_out: 1, refused: 0 },
+        .Err(_) => false,
+    }
+}
+
+priv fn raw_send(l: Listener, bytes: [u8]) -> bool needs { std.tasks.Tasks, std.sys.Net } {
+    match try std.sys.Net.connect(at(Listener.port(l)), .None) {
+        .Ok(fd) => {
+            let sent = (try std.sys.Net.send(fd, bytes)).is_ok()
+            std.sys.Net.close_quiet(move fd)
+            sent
+        },
+        .Err(_) => false,
+    }
+}
+
+priv fn closes_after(pair: Pair, bytes: [u8], want: Vec<Seen>) -> bool needs { std.tasks.Tasks, std.sys.Net } {
+    match serve_with(pair, standard(), { l => raw_send(l, bytes) && wait_until(pair.stape, want) }) {
+        .Ok((done, _)) => done,
+        .Err(_) => false,
+    }
+}
+
+priv fn reports_bad_frame(pair: Pair) -> bool needs { std.tasks.Tasks, std.sys.Net } {
+    let one = ConnId { value: 1 }
+    closes_after(pair, [0, 0, 0, 1, 55, 0, 0, 0, 1, 120], [.Opened { conn: one }, .Got { conn: one, n: 7 }, .Closed { conn: one, reason: .Failed }])
+}
+
+priv fn reports_large_frame(pair: Pair) -> bool needs { std.tasks.Tasks, std.sys.Net } {
+    let one = ConnId { value: 1 }
+    closes_after(pair, [0, 0, 255, 255], [.Opened { conn: one }, .Closed { conn: one, reason: .Failed }])
+}
+
+priv fn reports_cut_frame(pair: Pair) -> bool needs { std.tasks.Tasks, std.sys.Net } {
+    let one = ConnId { value: 1 }
+    closes_after(pair, [0, 0, 0, 5, 55], [.Opened { conn: one }, .Closed { conn: one, reason: .Eof }])
+}
+
+priv fn invalid(pair: Pair, max_connections: u64, out_capacity: u64) -> bool needs { std.tasks.Tasks, std.sys.Net } {
+    serve_with(pair, TcpConfig { framing: framing(), max_connections, out_capacity }, { _l => true }) is .Err(.InvalidConfig)
+}
+
+priv fn refuses_invalid(pair: Pair) -> bool needs { std.tasks.Tasks, std.sys.Net } {
+    invalid(pair, 0, 1) && invalid(pair, 101, 1) && invalid(pair, 1, 0) &&
+        Tcp.connect<Inbound<u64>, u64, actors4blood.JsonCodec, bool>(
+            at(0), TcpConfig { framing: framing(), max_connections: 1, out_capacity: 0 }, codec(), pair.client, { move m => m }, { _c => true },
+        ) is .Err(.InvalidConfig)
+}
+
+priv fn hears_eof(l: Listener) -> bool needs { std.tasks.Tasks, std.sys.Net } {
+    match try std.sys.Net.connect(at(Listener.port(l)), .None) {
+        .Ok(fd) => {
+            let buf = std.bytes.Bytes.with_capacity(8)
+            let eof = (try std.sys.Net.recv_upto(fd, mut buf, 8)) is .Ok(0)
+            std.sys.Net.close_quiet(move fd)
+            eof
+        },
+        .Err(_) => false,
+    }
+}
+
+priv fn holds_one_only(pair: Pair) -> bool needs { std.tasks.Tasks, std.sys.Net } {
+    let one = ConnId { value: 1 }
+    let config = TcpConfig { framing: framing(), max_connections: 1, out_capacity: 4 }
+    let served = serve_with(pair, config, { l =>
+        client_to(pair, l, { _c => wait_until(pair.stape, [.Opened { conn: one }]) && hears_eof(l) }) is .Ok((true, _)) &&
+            wait_until(pair.stape, [.Opened { conn: one }, .Closed { conn: one, reason: .Eof }])
+    })
+    match served {
+        .Ok((done, report)) => done && report.refused == 1,
+        .Err(_) => false,
+    }
+}
+
+priv fn got(conn: ConnId, n: u64) -> Seen { .Got { conn, n } }
+
+priv fn keeps_order_under_pressure(pair: Pair) -> bool needs { std.tasks.Tasks, std.sys.Net } {
+    let one = ConnId { value: 1 }
+    let want: Vec<Seen> = [Seen.Opened { conn: one }]
+    want.append_copy([got(one, n) for n in 0..20u64])
+    match serve_with(pair, standard(), { l => client_to(pair, l, { c => send_range(c, 0, 20) && wait_until(pair.stape, want) }) is .Ok((true, _)) }) {
+        .Ok((done, _)) => done,
+        .Err(_) => false,
+    }
+}
+
+priv fn counts_refused_opening(pair: Pair) -> bool needs { std.tasks.Tasks, std.sys.Net } {
+    actors4blood.Ref.stop(pair.server)
+    match serve_with(pair, standard(), { l => hears_eof(l) }) {
+        .Ok((done, report)) => done && report.refused == 2,
+        .Err(_) => false,
+    }
+}
+
+priv fn queued_connection(capacity: u64, f: Framing) -> Option<(Connection, std.sync.Channel<std.bytes.Bytes>)> {
+    let queue = std.sync.Channel.new<std.bytes.Bytes>(capacity)
+    match open_outbox(queue) {
+        .Some(tap) => .Some((Connection { id: ConnId { value: 1 }, tap, framing: f }, queue)),
+        .None => {
+            std.sync.Channel.release(move queue)
+            .None
+        },
+    }
+}
+
+priv fn try_send_u64(c: Connection, n: u64) -> Result<(), Unsent<u64>> { Connection.try_send<u64, actors4blood.JsonCodec>(c, codec(), n) }
+
+priv fn unsent_with(r: Result<(), Unsent<u64>>, msg: u64, error: NetError) -> bool {
+    match r {
+        .Err(u) => u.msg == msg && u.error == error,
+        .Ok(_) => false,
+    }
+}
+
+priv fn refusals(c: Connection) -> bool {
+    let full = try_send_u64(c, 8)
+    let pretty = actors4blood.JsonCodec { pretty: true }
+    let lined = Connection { id: ConnId { value: 1 }, tap: c.tap, framing: .Lines { max_len: 99 } }
+    let bad = Connection.try_send<Vec<u64>, actors4blood.JsonCodec>(lined, pretty, [1, 2])
+    unsent_with(full, 8, .Overloaded) && bad is .Err(u) && u.msg == [1, 2] && u.error == .Malformed { at: 1 }
+}
+
+priv fn try_send_is_exact() -> bool {
+    let .Some((c, queue)) = queued_connection(1, framing()) else { return false }
+    let first = try_send_u64(c, 9) is .Ok(_)
+    let refused = refusals(c)
+    let queued = queue.try_recv() is .Ok(frame) && frame.view_of() == [0, 0, 0, 1, 57]
+    Connection.close(c)
+    let closed = unsent_with(try_send_u64(c, 5), 5, .Closed)
+    close_outbox(c.tap, move queue)
+    let gone = unsent_with(try_send_u64(c, 6), 6, .Closed)
+    first && refused && queued && closed && gone
+}
+
+test "a bad frame closes the connection with Failed and keeps the earlier messages" {
+    provide { std.sys.Net.Live, std.tasks.PoolTasks, actors4blood.EventSink.Discard } { assert with_pair(.Greeting, reports_bad_frame) }
+}
+
+test "a frame above max_len closes the connection with Failed" {
+    provide { std.sys.Net.Live, std.tasks.PoolTasks, actors4blood.EventSink.Discard } { assert with_pair(.Greeting, reports_large_frame) }
+}
+
+test "a peer that closes inside a frame gives Closed with Eof" {
+    provide { std.sys.Net.Live, std.tasks.PoolTasks, actors4blood.EventSink.Discard } { assert with_pair(.Greeting, reports_cut_frame) }
+}
+
+priv fn ends_open_connection(pair: Pair) -> bool needs { std.tasks.Tasks, std.sys.Net } {
+    let one = ConnId { value: 1 }
+    let ports = std.sync.Channel.new<u16>(1)
+    let passed = scope {
+        let server = fork {
+            serve_with(pair, standard(), { l =>
+                let _ = ports.try_send(Listener.port(l))
+                wait_until(pair.stape, [.Opened { conn: one }])
+            })
+        }
+        let client = if (try ports.recv()) is .Ok(port) {
+            Tcp.connect<Inbound<u64>, u64, actors4blood.JsonCodec, bool>(
+                at(port), standard(), codec(), pair.client, { move m => m },
+                { _c => wait_until(pair.stape, [.Opened { conn: one }, .Closed { conn: one, reason: .Cancelled }]) },
+            ) is .Ok((true, _))
+        } else { false }
+        let served = std.tasks.Task.join_ok(move server)
+        std.sync.Channel.release(move ports)
+        served is .Ok((true, _)) && client
+    }
+    passed
+}
+
+priv fn closed_after_three(tape: u64, conn: ConnId) -> bool {
+    let seen = tape_of(tape)
+    let head = server_saw_three(conn)
+    seen.len() >= 5 && [seen[0], seen[1], seen[2], seen[3]] == head &&
+        seen[4] is .Closed { conn: id, reason: _ } && id == conn
+}
+
+priv fn wait_closed_after_three(tape: u64, conn: ConnId) -> bool needs { std.tasks.Tasks } {
+    for _ in 0..POLLS {
+        if closed_after_three(tape, conn) { return true }
+        if (try std.tasks.sleep(std.time.millis(POLL_MS))) is .Err(_) { return false }
+    }
+    false
+}
+
+priv fn writes_queued_before_end(pair: Pair) -> bool needs { std.tasks.Tasks, std.sys.Net } {
+    let one = ConnId { value: 1 }
+    match serve_with(pair, standard(), { l =>
+        let sent = client_to(pair, l, { c => send_range(c, 1, 4) }) is .Ok(_)
+        wait_closed_after_three(pair.stape, one) && sent
+    }) {
+        .Ok((done, _)) => done,
+        .Err(_) => false,
+    }
+}
+
+test "the end of serve gives Closed with Cancelled to an open connection" {
+    provide { std.sys.Net.Live, std.tasks.PoolTasks, actors4blood.EventSink.Discard } { assert with_pair(.Greeting, ends_open_connection) }
+}
+
+test "connect writes the queued frames before it ends" {
+    provide { std.sys.Net.Live, std.tasks.PoolTasks, actors4blood.EventSink.Discard } { assert with_pair(.Greeting, writes_queued_before_end) }
+}
