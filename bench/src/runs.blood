@@ -1,6 +1,7 @@
 namespace bench
 
-priv fn actors_run(scenario: Scenario, load: Load) -> Result<u64, BenchError> needs { std.tasks.Tasks, actors4blood.EventSink } {
+priv fn actors_run(scenario: Scenario, load: Load) -> Result<u64, BenchError>
+    needs { std.tasks.Tasks, actors4blood.EventSink } {
     match scenario {
         .Tell => actors_tell(load),
         .Ask => actors_ask(load),
@@ -24,7 +25,8 @@ priv fn channels_run(scenario: Scenario, load: Load) -> Result<u64, BenchError> 
         .Tell => channels_tell(load),
         .Ask => channels_ask(load),
         .Many => channels_many(load),
-        .TellInline | .ManyInline => inline_channels_tell(load),
+        .TellInline => inline_channels_tell(load),
+        .ManyInline => .Err(.Refused),
     }
 }
 

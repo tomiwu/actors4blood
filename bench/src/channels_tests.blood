@@ -1,7 +1,5 @@
 namespace bench
 
-priv const SMALL: Load = Load { messages: 512, actors: 8, workers: 2 }
-
 test "plain channels deliver every message of each scenario" {
     provide { std.tasks.PoolTasks } {
         assert channels_tell(SMALL) is .Ok(_)

@@ -1,5 +1,19 @@
 namespace bench
 
+priv fn halt_seen(r: actors4blood.Ref<Call>) -> bool {
+    for _ in 0..100_000u64 {
+        match move actors4blood.Ref.try_tell(r, Call.Add(1)) {
+            .Err(actors4blood.Rejected { msg, reason: .Stopped }) => {
+                decline(move msg)
+                return true
+            },
+            .Err(actors4blood.Rejected { msg, reason: _ }) => decline(move msg),
+            .Ok(_) => { },
+        }
+    }
+    false
+}
+
 test "actors4blood delivers every message of each scenario" {
     provide { std.tasks.PoolTasks, actors4blood.EventSink.Discard } {
         assert actors_tell(SMALL) is .Ok(_)
@@ -8,14 +22,62 @@ test "actors4blood delivers every message of each scenario" {
     }
 }
 
-test "a full mailbox returns the message, and a stopped actor gives no answer" {
-    provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } {
+test "a stopped actor gives no answer" {
+    provide { std.tasks.PoolTasks, actors4blood.EventSink.Discard } {
         let answers = timed(SMALL, { mut sys =>
-            let refs = spawned(mut sys, 2)
-            actors4blood.Ref.stop(refs[0])
-            .Ok(total_of(refs[0]) + (if offer(refs[1], MAILBOX + 1) { 1 } else { 0 }))
+            with_refs(spawned(mut sys, 1), { refs =>
+                actors4blood.Ref.stop(refs[0])
+                .Ok(if halt_seen(refs[0]) && total_of(refs[0]) is .Err(_) { 1 } else { 0 })
+            })
         })
-        assert answers == .Ok(0)
+        assert answers == .Ok(1)
+    }
+}
+
+test "a failed ask is a lost run" {
+    provide { std.tasks.PoolTasks, actors4blood.EventSink.Discard } {
+        let lost = timed(SMALL, { mut sys =>
+            with_refs(spawned(mut sys, 1), { refs =>
+                actors4blood.Ref.stop(refs[0])
+                let _ = halt_seen(refs[0])
+                checked(ask_all(refs[0], 1), 0)
+            })
+        })
+        assert lost == .Err(.Lost)
+    }
+}
+
+test "a spawn that the system refuses is a refused run" {
+    provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } {
+        let refused = try actors4blood.System.run(actors4blood.SystemConfig.standard(1, 1), { mut _r => () }, { mut sys =>
+            spawned(mut sys, 1)
+        })
+        assert refused is .Ok((.Err(.Refused), _))
+    }
+}
+
+test "an ask of a stopped actor is lost" {
+    provide { std.tasks.PoolTasks, actors4blood.EventSink.Discard } {
+        let lost = timed(SMALL, { mut sys =>
+            with_refs(spawned(mut sys, 1), { refs =>
+                actors4blood.Ref.stop(refs[0])
+                let _ = halt_seen(refs[0])
+                let step = ask_step(actors4blood.Ref.ask(refs[0], { move reply => Call.Total(reply) }, WAIT_MS))
+                .Ok(if step is .Err(.Lost) { 1 } else { 0 })
+            })
+        })
+        assert lost == .Ok(1)
+    }
+}
+
+test "a full mailbox makes the ask wait and then read the total" {
+    provide { std.tasks.PoolTasks, actors4blood.EventSink.Discard } {
+        assert timed(SMALL, { mut sys =>
+            with_refs(spawned(mut sys, 1), { refs =>
+                let _ = tell_all(refs[0], MAILBOX)
+                checked(total_of(refs[0]) == .Ok(MAILBOX), 0)
+            })
+        }) is .Ok(_)
     }
 }
 

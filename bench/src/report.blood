@@ -17,6 +17,8 @@ priv struct Measure { scenario: Scenario, library: Library, ns_per_op: u64 }
 
 priv const MAILBOX: u64 = 256
 
+priv const SMALL: Load = Load { messages: 512, actors: 8, workers: 2 }
+
 priv const THREAD_REPEATS: u64 = 5
 
 priv const INLINE_REPEATS: u64 = 15

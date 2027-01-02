@@ -24,7 +24,10 @@ priv fn decline(move call: Call) -> () {
 }
 
 priv fn counter() -> actors4blood.ActorSpec<u64, Call> {
-    actors4blood.ActorSpec { capacity: MAILBOX, ..actors4blood.ActorSpec.new("counter", start_at_zero, count, decline) }
+    actors4blood.ActorSpec {
+        capacity: MAILBOX,
+        ..actors4blood.ActorSpec.new("counter", start_at_zero, count, decline)
+    }
 }
 
 priv fn run_counter(a: actors4blood.Activation) -> actors4blood.Outcome { a.run(counter()) }
@@ -41,15 +44,30 @@ priv fn sent(move result: Result<(), actors4blood.Rejected<Call>>) -> bool {
     }
 }
 
-priv fn total_of(r: actors4blood.Ref<Call>) -> u64 needs { std.tasks.Tasks } {
-    match move actors4blood.Ref.ask(r, { move reply => Call.Total(reply) }, WAIT_MS) {
-        .Ok(total) => total,
+priv fn ask_step(move result: Result<u64, actors4blood.AskFailure<Call>>) -> Result<Option<u64>, BenchError> {
+    match move result {
+        .Ok(total) => .Ok(.Some(total)),
+        .Err(.NotSent { msg, reason: .Full }) => {
+            decline(move msg)
+            .Ok(.None)
+        },
         .Err(.NotSent { msg, reason: _ }) => {
             decline(move msg)
-            0
+            .Err(.Lost)
         },
-        .Err(.Unanswered { error: _ }) => 0,
+        .Err(.Unanswered { error: _ }) => .Err(.Lost),
     }
+}
+
+priv fn total_of(r: actors4blood.Ref<Call>) -> Result<u64, BenchError> needs { std.tasks.Tasks } {
+    while true {
+        match ask_step(actors4blood.Ref.ask(r, { move reply => Call.Total(reply) }, WAIT_MS)) {
+            .Ok(.Some(total)) => { return .Ok(total) },
+            .Ok(.None) => { },
+            .Err(e) => { return .Err(e) },
+        }
+    }
+    .Err(.Lost)
 }
 
 priv fn tell_all(r: actors4blood.Ref<Call>, messages: u64) -> bool {
@@ -58,8 +76,10 @@ priv fn tell_all(r: actors4blood.Ref<Call>, messages: u64) -> bool {
     ok
 }
 
-priv fn spawned(mut sys: actors4blood.System, count: u64) -> Vec<actors4blood.Ref<Call>> needs { actors4blood.EventSink } {
-    [r for _ in 0..count if (try actors4blood.System.spawn(mut sys, counter())) is .Ok(r)]
+priv fn spawned(mut sys: actors4blood.System, count: u64) -> Result<Vec<actors4blood.Ref<Call>>, BenchError>
+    needs { actors4blood.EventSink } {
+    let refs = [r for _ in 0..count if (try actors4blood.System.spawn(mut sys, counter())) is .Ok(r)]
+    if refs.len() == count { .Ok(refs) } else { .Err(.Refused) }
 }
 
 priv fn timed(load: Load, body: (mut actors4blood.System) -> Result<u64, BenchError>) -> Result<u64, BenchError>
@@ -70,26 +90,38 @@ priv fn timed(load: Load, body: (mut actors4blood.System) -> Result<u64, BenchEr
     }
 }
 
+priv fn with_refs(
+    move refs: Result<Vec<actors4blood.Ref<Call>>, BenchError>,
+    body: (Vec<actors4blood.Ref<Call>>) -> Result<u64, BenchError>,
+) -> Result<u64, BenchError> {
+    match move refs {
+        .Ok(ready) => body(ready),
+        .Err(e) => .Err(e),
+    }
+}
+
 priv fn actors_tell(load: Load) -> Result<u64, BenchError> needs { std.tasks.Tasks, actors4blood.EventSink } {
     timed(load, { mut sys =>
-        let refs = spawned(mut sys, 1)
-        let start = std.perf.now_ns()
-        let delivered = tell_all(refs[0], load.messages)
-        checked(delivered && total_of(refs[0]) == load.messages, start)
+        with_refs(spawned(mut sys, 1), { refs =>
+            let start = std.perf.now_ns()
+            let delivered = tell_all(refs[0], load.messages)
+            checked(delivered && total_of(refs[0]) == .Ok(load.messages), start)
+        })
     })
 }
 
 priv fn ask_all(r: actors4blood.Ref<Call>, asks: u64) -> bool needs { std.tasks.Tasks } {
     let ok = true
-    for _ in 0..asks { ok = total_of(r) == 0 && ok }
+    for _ in 0..asks { ok = total_of(r) == .Ok(0) && ok }
     ok
 }
 
 priv fn actors_ask(load: Load) -> Result<u64, BenchError> needs { std.tasks.Tasks, actors4blood.EventSink } {
     timed(load, { mut sys =>
-        let refs = spawned(mut sys, 1)
-        let start = std.perf.now_ns()
-        checked(ask_all(refs[0], load.messages), start)
+        with_refs(spawned(mut sys, 1), { refs =>
+            let start = std.perf.now_ns()
+            checked(ask_all(refs[0], load.messages), start)
+        })
     })
 }
 
@@ -99,11 +131,21 @@ priv fn tell_round(refs: [actors4blood.Ref<Call>], rounds: u64) -> bool {
     ok
 }
 
+priv fn sum_totals(refs: [actors4blood.Ref<Call>]) -> Result<u64, BenchError> needs { std.tasks.Tasks } {
+    refs.fold(.Ok(0u64), { acc, r =>
+        match (move acc, total_of(r)) {
+            (.Ok(sum), .Ok(n)) => .Ok(sum + n),
+            _ => .Err(.Lost),
+        }
+    })
+}
+
 priv fn actors_many(load: Load) -> Result<u64, BenchError> needs { std.tasks.Tasks, actors4blood.EventSink } {
     timed(load, { mut sys =>
-        let refs = spawned(mut sys, load.actors)
-        let start = std.perf.now_ns()
-        let delivered = tell_round(refs, load.messages / load.actors)
-        checked(delivered && refs.fold(0u64, { sum, r => sum + total_of(r) }) == load.messages, start)
+        with_refs(spawned(mut sys, load.actors), { refs =>
+            let start = std.perf.now_ns()
+            let delivered = tell_round(refs, load.messages / load.actors)
+            checked(delivered && sum_totals(refs) == .Ok(load.messages), start)
+        })
     })
 }

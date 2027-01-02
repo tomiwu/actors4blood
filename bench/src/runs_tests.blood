@@ -21,6 +21,7 @@ test "each inline scenario runs and a measure holds the time of one message" {
 test "pulse has no inline run, and a lost run stops the repeats" {
     provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } {
         assert run_once(.TellInline, .Pulse, SMALL) == .Err(.Refused)
+        assert run_once(.ManyInline, .Channels, SMALL) == .Err(.Refused)
         assert measure(.TellInline, .Pulse, SMALL, 3) == .Err(.Refused)
     }
 }

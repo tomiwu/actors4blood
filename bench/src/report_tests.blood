@@ -33,6 +33,7 @@ test "each load splits into whole mailboxes and whole rounds of actors" {
         assert load_of(s).workers > 0
     }
     assert load_of(.TellInline).messages % MAILBOX == 0
+    assert load_of(.ManyInline).messages / load_of(.ManyInline).actors <= MAILBOX
 }
 
 test "the plans hold every library for every threaded scenario and only inline scenarios inline" {

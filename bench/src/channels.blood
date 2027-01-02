@@ -6,17 +6,23 @@ priv fn sum_all(inbox: std.sync.Channel<u64>) -> u64 {
     total
 }
 
+priv fn send_all(inbox: std.sync.Channel<u64>, messages: u64) -> bool {
+    let ok = true
+    for _ in 0..messages { ok = inbox.send(1) is .Ok(_) && ok }
+    ok
+}
+
 priv fn channels_tell(load: Load) -> Result<u64, BenchError> needs { std.tasks.Tasks } {
     let inbox = std.sync.Channel.new<u64>(MAILBOX)
     defer std.sync.Channel.release(move inbox)
-    let start = std.perf.now_ns()
-    let total = scope {
+    scope {
         let consumer = fork { sum_all(inbox) }
-        for _ in 0..load.messages { let _ = inbox.send(1) }
+        let start = std.perf.now_ns()
+        let sent = send_all(inbox, load.messages)
         std.sync.Channel.close(inbox)
-        consumer.join_ok()
+        let total = consumer.join_ok()
+        checked(sent && total == load.messages, start)
     }
-    checked(total == load.messages, start)
 }
 
 priv fn serve(requests: std.sync.Channel<u64>, replies: std.sync.Channel<u64>) -> () {
@@ -37,15 +43,14 @@ priv fn channels_ask(load: Load) -> Result<u64, BenchError> needs { std.tasks.Ta
     let replies = std.sync.Channel.new<u64>(1)
     defer std.sync.Channel.release(move requests)
     defer std.sync.Channel.release(move replies)
-    let start = std.perf.now_ns()
-    let ok = scope {
+    scope {
         let server = fork { serve(requests, replies) }
+        let start = std.perf.now_ns()
         let ok = request_all(requests, replies, load.messages)
         std.sync.Channel.close(requests)
         server.join_ok()
-        ok
+        checked(ok, start)
     }
-    checked(ok, start)
 }
 
 priv fn tally_slots(inbox: std.sync.Channel<u64>, slots: u64) -> u64 {
@@ -69,13 +74,12 @@ priv fn join_all(move tasks: Vec<std.tasks.Task<u64, std.tasks.NoError>>) -> u64
 priv fn channels_many(load: Load) -> Result<u64, BenchError> needs { std.tasks.Tasks } {
     let inbox = std.sync.Channel.new<u64>(MAILBOX)
     defer std.sync.Channel.release(move inbox)
-    let start = std.perf.now_ns()
-    let (ok, total) = scope {
-        let tasks = []
-        for _ in 0..load.workers { tasks.push(fork { tally_slots(inbox, load.actors) }) }
+    scope {
+        let tasks = [fork { tally_slots(inbox, load.actors) } for _ in 0..load.workers]
+        let start = std.perf.now_ns()
         let ok = deal(inbox, load.actors, load.messages / load.actors)
         std.sync.Channel.close(inbox)
-        (ok, join_all(move tasks))
+        let total = join_all(move tasks)
+        checked(ok && total == load.messages, start)
     }
-    checked(ok && total == load.messages, start)
 }

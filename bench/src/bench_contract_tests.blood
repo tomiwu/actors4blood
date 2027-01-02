@@ -5,9 +5,7 @@ test "contract BCH-1: a public benchmark takes a Bencher and returns a u64 that 
     assert bench_harness_smoke(mut b) > 0u64
 }
 
-priv const TINY: Load = Load { messages: 512, actors: 8, workers: 2 }
-
-priv fn tiny(_scenario: Scenario) -> Load { TINY }
+priv fn tiny(_scenario: Scenario) -> Load { SMALL }
 
 test "contract BCH-2: each scenario runs for actors4blood, pulse and plain channels and checks every message" {
     provide { std.tasks.PoolTasks, actors4blood.EventSink.Discard } {
@@ -30,7 +28,7 @@ test "contract BCH-3: the inline scenarios run on one thread and the report hold
 
 test "contract BCH-4: a run that loses a message makes the report fail" {
     provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } {
-        assert run_once(.TellInline, .Pulse, TINY) == .Err(.Refused)
+        assert run_once(.TellInline, .Pulse, SMALL) == .Err(.Refused)
         assert report_json(false, 5, []).starts_with("{\"ok\": false")
     }
 }

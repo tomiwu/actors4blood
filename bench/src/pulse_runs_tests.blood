@@ -7,3 +7,13 @@ test "pulse delivers every message of each scenario" {
         assert pulse_many(SMALL) is .Ok(_)
     }
 }
+
+test "a failed pulse ask is a lost run" {
+    provide { std.tasks.PoolTasks } {
+        let lost = pulse.spawn(0, MAILBOX, tally) { r =>
+            r.stop()
+            checked(pulse_asks(r, 1), 0)
+        }
+        assert lost == .Err(.Lost)
+    }
+}
