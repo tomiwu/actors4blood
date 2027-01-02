@@ -25,7 +25,7 @@ PENDING_CALLS = {
     },
     "packages/actors4blood-derive-reference": {
         "DRV-6": ["Derive.stage"], "DRV-7": ["Counter.handle"], "DRV-12": ["Counter.Msg.encode", "Counter.Msg.decode"],
-        "DRV-13": ["Counter.Msg.encode"], "DRV-17": ["Account.snapshot", "Account.restore"],
+        "DRV-13": ["Counter.Msg.encode", "Counter.Msg.decode"], "DRV-17": ["Account.snapshot", "Account.restore"],
         "DRV-18": ["Account.encode_event", "Account.decode_event"],
     },
     "packages/actors4blood-net": {
@@ -235,6 +235,8 @@ def pending_api_errors(package, files):
         body = expanded(text, chunk)
         errors += [f"{package}: pending contract {m.group(1)} must call {name}"
                    for name in calls.get(m.group(1), []) if name not in body]
+        if m.group(1) == "DRV-13" and "Get" not in body:
+            errors.append(f"{package}: pending contract DRV-13 must use the Get variant or tag")
     return errors
 
 
@@ -271,9 +273,17 @@ FIXTURES = {"scripts/fixtures/reuse_message.blood": "use_after_move", "scripts/f
 def check_fixtures(texts):
     """DRV-10: the compile-failure fixture and its control must exist, and the consumers script must run them and name the error."""
     script = texts.get("scripts/consumers.sh", "")
+    doc = texts.get("docs/contracts.md", "")
     errors = [f"{path}: is missing" for path in FIXTURES if path not in texts]
     errors += [f"scripts/consumers.sh: does not run {path}" for path in FIXTURES if Path(path).name not in script]
     errors += [f"scripts/consumers.sh: does not check the error {code}" for code in FIXTURES.values() if code and code not in script]
+    errors += ["docs/contracts.md: DRV-10 must name the compiler error use_after_move"
+               for code in FIXTURES.values() if code and code not in doc]
+    errors += ["docs/contracts.md: DRV-10 names moved_value, but Blood reports use_after_move"] if "moved_value" in doc else []
+    reuse = texts.get("scripts/fixtures/reuse_message.blood", "")
+    errors += ["scripts/fixtures/reuse_message.blood: must move the same message into dispatch twice"] if reuse.count("dispatch") < 2 else []
+    once = texts.get("scripts/fixtures/move_message_once.blood", "")
+    errors += ["scripts/fixtures/move_message_once.blood: must move the message into dispatch once"] if once.count("dispatch") != 1 else []
     return errors
 
 

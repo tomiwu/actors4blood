@@ -51,16 +51,7 @@ pub fn Account.dispatch(state: AccountState, move cmd: Account.Cmd) -> Vec<Accou
 }
 
 pub fn Account.replay(move state: AccountState, move events: Vec<Account.Event>) -> AccountState needs { Account } {
-    let pending = events
-    pending.reverse()
-    let current = state
-    while pending.len() > 0 {
-        match pending.try_pop() {
-            .Some(event) => { current = Account.apply(move current, move event) },
-            .None => { },
-        }
-    }
-    current
+    events.fold(state, { current, event => Account.apply(move current, move event) })
 }
 
 priv fn stub_record() -> actors4blood.RecordError {

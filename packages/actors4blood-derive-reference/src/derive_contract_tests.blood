@@ -4,9 +4,8 @@ priv fn count_init() -> Result<CounterState, actors4blood.ActorError> { .Ok(Coun
 
 priv fn handle_live(move s: CounterState, move msg: Counter.Msg) -> Result<actors4blood.Next<CounterState>, actors4blood.ActorError> {
     provide { Counter.Live } {
-        let state = s
-        Counter.dispatch(mut state, move msg)
-        .Ok(.Continue { state })
+        Counter.dispatch(mut s, move msg)
+        .Ok(.Continue { state: s })
     }
 }
 
@@ -152,6 +151,7 @@ test "contract DRV-12: JSON of a message uses the std.Json enum format [pending]
 
 test "contract DRV-13: a variant with a Reply has no JSON [pending]" {
     assert encode_error(Counter.Msg.Add { n: 4 }) == .Some(.UnknownTag { tag: "NotImplemented" })
+    assert decode_error("{\"Get\":{}}") == .Some(.UnknownTag { tag: "NotImplemented" })
 }
 
 priv fn decided(state: AccountState, move cmd: Account.Cmd) -> Option<Vec<Account.Event>> needs { Account } {

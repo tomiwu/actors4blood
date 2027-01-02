@@ -30,7 +30,8 @@ priv fn reserved(kind: DeriveKind) -> Vec<str> {
 }
 
 priv fn taken(kind: DeriveKind, op: str) -> bool {
-    reserved(kind).contains(op) || (kind == .Actor && (op.starts_with("tell_") || op.starts_with("try_tell_") || op.starts_with("ask_")))
+    reserved(kind).contains(op)
+        || (kind == .Actor && (op.starts_with("tell_") || op.starts_with("try_tell_") || op.starts_with("ask_")))
 }
 
 pub fn Derive.variant(op: str) -> Result<str, Refusal> {
@@ -49,7 +50,9 @@ priv fn checked(kind: DeriveKind, op: str) -> Result<str, Refusal> {
 priv fn clash(ops: Vec<str>, variants: Vec<str>) -> Option<Refusal> {
     for i in 0..variants.len() {
         let first = variants.find_index({ v => v == variants[i] }) ?? i
-        if first != i { return .Some(.SameVariant { first: ops[first].clone(), second: ops[i].clone(), variant: variants[i].clone() }) }
+        if first != i {
+            return .Some(.SameVariant { first: ops[first].clone(), second: ops[i].clone(), variant: variants[i].clone() })
+        }
     }
     .None
 }
@@ -61,8 +64,7 @@ priv fn commands(kind: DeriveKind, ops: Vec<str>) -> Result<Vec<str>, Refusal> {
 
 pub fn Derive.variants(kind: DeriveKind, ops: Vec<str>) -> Result<Vec<str>, Refusal> {
     let names = commands(kind, ops)?
-    let out: Vec<str> = []
-    for op in names { out.push(checked(kind, op)?) }
+    let out = [checked(kind, op)? for op in names]
     match clash(names, out) {
         .Some(refusal) => .Err(refusal),
         .None => .Ok(out),
