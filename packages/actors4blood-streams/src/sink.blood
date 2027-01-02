@@ -1,0 +1,60 @@
+namespace actors4blood_streams
+
+pub trait Sink<T> {
+    fn each(s: Self, move t: T) -> Result<(), T> from { t }
+    fn release(s: Self, move t: T) -> ()
+}
+
+@derive(Eq, Show)
+pub struct Collected<T> { delivered: Vec<T>, released: Vec<T> }
+
+pub struct Collect<T> { priv cell: u64, priv shape: Option<T> }
+
+pub trait Folder<T, Acc> {
+    fn step(f: Self, move acc: Acc, move t: T) -> Acc from { acc }
+}
+
+pub struct Fold<Acc, F> { priv folder: F, priv cell: u64, priv shape: Option<Acc> }
+
+pub struct ToRef<T> { target: actors4blood.Ref<T> }
+
+pub fn Collect.new<T: std.Storable>() -> Collect<T> {
+    Collect { cell: std.hot.box_new<Collected<T>>(Collected { delivered: [], released: [] }), shape: .None }
+}
+
+pub fn Collect.close<T: std.Storable>(move c: Collect<T>) -> Collected<T> { std.hot.box_into_inner<Collected<T>>(c.cell) }
+
+impl<T: std.Portable + std.Storable> Sink<T> for Collect<T> {
+    fn each(s: Collect<T>, move t: T) -> Result<(), T> {
+        let c = std.hot.box_take<Collected<T>>(s.cell)
+        c.delivered.push(t)
+        std.hot.box_put<Collected<T>>(s.cell, move c)
+        .Ok(())
+    }
+    fn release(s: Collect<T>, move t: T) -> () {
+        let c = std.hot.box_take<Collected<T>>(s.cell)
+        c.released.push(t)
+        std.hot.box_put<Collected<T>>(s.cell, move c)
+    }
+}
+
+pub fn Fold.new<Acc: std.Storable, F>(move folder: F, move init: Acc) -> Fold<Acc, F> {
+    Fold { folder, cell: std.hot.box_new<Acc>(init), shape: .None }
+}
+
+pub fn Fold.close<Acc: std.Storable, F>(move f: Fold<Acc, F>) -> Acc { std.hot.box_into_inner<Acc>(f.cell) }
+
+impl<T: std.Portable + std.Storable, Acc: std.Storable, F: Folder<T, Acc> + std.Storable> Sink<T> for Fold<Acc, F> {
+    fn each(s: Fold<Acc, F>, move t: T) -> Result<(), T> {
+        std.hot.box_put<Acc>(s.cell, Folder.step(s.folder, std.hot.box_take<Acc>(s.cell), t))
+        .Ok(())
+    }
+    fn release(s: Fold<Acc, F>, move t: T) -> () { }
+}
+
+impl<T: std.Portable + std.Storable> Sink<T> for ToRef<T> {
+    fn each(s: ToRef<T>, move t: T) -> Result<(), T> {
+        actors4blood.Ref.try_tell(s.target, t).map_err({ move r => r.msg })
+    }
+    fn release(s: ToRef<T>, move t: T) -> () { }
+}

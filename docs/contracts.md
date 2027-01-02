@@ -602,7 +602,7 @@ Each package depends on `actors4blood` and uses only its public items. The core 
 
 | Package | Version | Purpose | Boundary with the core |
 |---|---|---|---|
-| `actors4blood-streams` | v0.2 | Source, Flow and Sink with bounded buffers and cancellation (section 9). | Uses actors, `Ref.try_tell` for back-pressure and the move rule. The core has no stream type. |
+| `actors4blood-streams` | v0.2 | Source, Stage and Sink with bounded buffers and cancellation (section 9). | Uses actors, `Ref.try_tell` for back-pressure and the move rule. The core has no stream type. |
 | `actors4blood-net` | v0.2 | TCP and UDP adapters (section 10). | Turns bytes into messages with `Codec<M>`. Runs blocking I/O in pump tasks. The core has no socket. |
 | `actors4blood-agents` | v0.2 | Agents that run and talk to each other (section 11). | Built from actors, ask and events. The core has no agent concept. |
 | `actors4blood-persistence` | v0.3 | Event sourcing with a hash-chained journal, optional HMAC, restore after a failure and an audit log. | Uses `EventSink` and `Codec<M>`. Defines a backend plugin interface. |
@@ -646,26 +646,31 @@ Streams. Namespace `actors4blood_streams`. Version 0.2.0. It depends on the core
 Decisions for Blood 0.0.30:
 
 - A stream runs as two actors. The pump holds the source and the flow. The sink actor holds the sink. The mailbox of the sink actor is the bounded buffer. Fusing the source and the flow into one actor keeps the number of buffers at one.
-- A stored `fn` cannot capture a value (section 2). A `Flow` therefore holds one step function, and a run has one flow. A chain of flows needs capturing functions. A later ADR adds them.
-- A roster names roles with fixed types. `Stream.enlist<A, B>(roster, name)` adds the roles `<name>.pump` and `<name>.sink`. A roster holds one type pair for one name (ADR 0010 has the same limit for probes).
+- A stored `fn` cannot capture a value (section 2), and `std.Storable` refuses a `fn`. A stage and a sink are therefore values of types that implement the traits `Stage` and `Sink`, and a run has one stage. A chain of stages needs a later ADR (ADR 0014).
+- A failed spawn drops the state of the actor. The two actors therefore start with an empty `Hold` state, and `Stream.run` moves the source, the stage and the sink in only after both spawns have worked (ADR 0015). A refused run still owns them and gives them back.
+- A roster names roles with fixed types. `Stream.enlist<A, B, S, K>(roster, name)` adds the roles `<name>.pump` (types `A`, `B`, `S`) and `<name>.sink` (types `B`, `K`). A roster holds one type set for one name (ADR 0010 has the same limit for probes).
 - An element type is `std.Portable + std.Storable` and is not linear. A linear element (for example a message with a `Reply`) needs an ADR.
 - Demand moves upstream as `Upstream.Demand`. Elements move downstream as `Downstream.Element`. Both are plain enums, so a later stage, for example a socket source, can use the same protocol.
-- A cancel token is a `std.hot` box (ADR 0010). `Running.cancel` sets it, and the sink actor reads it before each element. A message in the mailbox cannot overtake the elements that are already in the buffer, and the token can.
+- A cancel token is a `std.hot` box (ADR 0010). `Running.cancel` sets it, and the sink actor reads it before each element. An unreadable token counts as set.
+- The sink actor sends the end of the stream (`Ok(report)` or `Err(error)`) to the handle through a channel. The sending end is in a `std.hot` box, because an actor state cannot hold it. A message in the mailbox cannot overtake the elements that are already in the buffer, and the token can.
 
 ```blood
 pub enum StreamError { ZeroCapacity, SpawnFailed, Timeout, StageFailed }
 
 pub enum Upstream { Demand { n: u64 }, Cancel }
 
-pub enum Downstream<T> { Element { value: T }, Complete, Cancelled, Failed { error: StreamError } }
+pub enum Downstream<T> {
+    Element { value: T },
+    Complete { filtered: u64 },
+    Cancelled { filtered: u64 },
+    Failed { error: StreamError, filtered: u64 },
+}
 
 pub const DEFAULT_STREAM_CAPACITY: u64 = 16
 
 pub struct StreamConfig { capacity: u64 }
 
 pub struct Source<T> { items: Vec<T> }
-
-pub enum Flow<A, B> { Map { step: fn(move A) -> B }, FilterMap { step: fn(move A) -> Option<B> } }
 
 pub enum Step<B> { Emit { value: B }, Skip, Fail }
 
@@ -678,32 +683,63 @@ pub struct Identity { }
 
 impl<T: std.Portable + std.Storable> Stage<T, T> for Identity
 
-pub struct Sink<T> { each: fn(move T) -> (), release: fn(move T) -> () }
+pub trait Sink<T> {
+    fn each(s: Self, move t: T) -> Result<(), T> from { t }
+    fn release(s: Self, move t: T) -> ()
+}
+
+pub struct Collected<T> { delivered: Vec<T>, released: Vec<T> }
+
+pub struct Collect<T> { priv cell: u64, priv shape: Option<T> }
+
+impl<T: std.Portable + std.Storable> Sink<T> for Collect<T>
+
+pub trait Folder<T, Acc> {
+    fn step(f: Self, move acc: Acc, move t: T) -> Acc from { acc }
+}
+
+pub struct Fold<Acc, F> { priv folder: F, priv cell: u64, priv shape: Option<Acc> }
+
+impl<T: std.Portable + std.Storable, Acc: std.Storable, F: Folder<T, Acc> + std.Storable> Sink<T> for Fold<Acc, F>
+
+pub struct ToRef<T> { target: actors4blood.Ref<T> }
+
+impl<T: std.Portable + std.Storable> Sink<T> for ToRef<T>
 
 pub struct StreamReport { total: u64, delivered: u64, filtered: u64, released: u64 }
 
-pub struct NotStarted<A, B> { source: Source<A>, sink: Sink<B>, error: StreamError }
+pub struct NotStarted<A, S, K> { source: Source<A>, stage: S, sink: K, error: StreamError }
 
 pub linear struct Running {
     priv pump: actors4blood.Ref<Upstream>,
     priv token: u64,
-    priv report: std.sync.Channel<StreamReport>,
+    priv tap: u64,
+    priv report: std.sync.Channel<Result<StreamReport, StreamError>>,
 }
 
 pub linear enum Waited { Done { report: StreamReport }, Pending { running: Running } }
 
 pub fn StreamConfig.standard() -> StreamConfig
 
-pub fn Flow.identity<T>() -> Flow<T, T>
+pub fn Collect.new<T: std.Storable>() -> Collect<T>
 
-pub fn Stream.enlist<A: std.Portable + std.Storable, B: std.Portable + std.Storable>(
-    mut r: actors4blood.Roster, name: str,
-) -> ()
+pub fn Collect.close<T: std.Storable>(move c: Collect<T>) -> Collected<T>
 
-pub fn Stream.run<A: std.Portable + std.Storable, B: std.Portable + std.Storable>(
-    mut sys: actors4blood.System, name: str, move source: Source<A>, move flow: Flow<A, B>, move sink: Sink<B>,
-    config: StreamConfig,
-) -> Result<Running, NotStarted<A, B>> needs { actors4blood.EventSink }
+pub fn Fold.new<Acc: std.Storable, F>(move folder: F, move init: Acc) -> Fold<Acc, F>
+
+pub fn Fold.close<Acc: std.Storable, F>(move f: Fold<Acc, F>) -> Acc
+
+pub fn Stream.enlist<
+    A: std.Portable + std.Storable, B: std.Portable + std.Storable,
+    S: Stage<A, B> + std.Portable + std.Storable, K: Sink<B> + std.Portable + std.Storable,
+>(mut r: actors4blood.Roster, name: str) -> ()
+
+pub fn Stream.run<
+    A: std.Portable + std.Storable, B: std.Portable + std.Storable,
+    S: Stage<A, B> + std.Portable + std.Storable, K: Sink<B> + std.Portable + std.Storable,
+>(
+    mut sys: actors4blood.System, name: str, move source: Source<A>, move stage: S, move sink: K, config: StreamConfig,
+) -> Result<Running, NotStarted<A, S, K>> needs { actors4blood.EventSink }
 
 pub fn Running.wait(move r: Running, timeout_ms: u64) -> Result<Waited, StreamError> needs { std.tasks.Tasks }
 
@@ -716,44 +752,53 @@ pub fn version() -> str
 |---|---|---|---|
 | `StreamError` | `ZeroCapacity`: the capacity is 0. `SpawnFailed`: the system refused a stage, for example because the roster has no `Stream.enlist` for the name. `Timeout`: a stage did not answer in time. `StageFailed`: a step of a `Stage` returned `Fail`. | None. | Copy. |
 | `Upstream` | The messages that the pump gets. `Demand { n }` grants `n` more elements. `Cancel` tells the pump to release what it holds. | `n` is at least 1. | Copy. |
-| `Downstream<T>` | The messages that the sink actor gets. `Complete`: the source has ended. `Cancelled`: the pump has released its elements after a cancel. `Failed`: a stage failed. Each of the last three ends the stream. | Exactly one ending message comes, and it comes last. | Moves the element. |
+| `Downstream<T>` | The messages that the sink actor gets. `Complete`: the source has ended. `Cancelled`: the pump has released its elements after a cancel. `Failed`: a stage failed. Each of the last three ends the stream and has `filtered`, the count of the elements that the stage dropped. | Exactly one ending message comes, and it comes last. | Moves the element. |
 | `DEFAULT_STREAM_CAPACITY` | The capacity of a buffer when the caller does not change it. | Value 16. | Constant. |
 | `StreamConfig` | The settings of one run. `capacity` is the size of the buffer in elements. | `capacity` is at least 1 (**STR-2**). | Copy. |
 | `Source<T>` | The owned elements that the pump sends, in order. | None. | Owns the elements. `Stream.run` takes it by move. |
-| `Flow<A, B>` | One step between the source and the sink. `Map` turns each element into a new one. `FilterMap` turns it into `Some(new)` or into `None`. | `step` captures nothing. | The step consumes each element. |
 | `Step<B>` | The result of one step of a stage. `Emit` gives the next element. `Skip` drops the element (a filter). `Fail` is the declared error of the step. | None. | Moves the element. |
 | `Stage<A, B>` | One step between the source and the sink, as a trait. The pump holds a value of the implementing type. `apply` handles one element. `release` takes each element that the pump does not hand to `apply` after a `Fail`. | A stage is a map (`Emit` with a new element), a filter (`Emit` or `Skip`) or a map with a declared error (`Emit` or `Fail`). The implementing type is `std.Portable + std.Storable` and holds no `fn`. `apply` and `release` are pure and do not block. | Both consume the element. |
 | `Identity` | The stage that passes each element unchanged. | None. | Moves each element through. |
-| `Sink<T>` | The end of the stream. `each` handles one element. `release` takes each element that the stream does not deliver. | `each` and `release` capture nothing. They must not block (coding standard 23). | The functions consume the elements. |
-| `StreamReport` | The count of the elements at the end. `total` is the number of elements of the source. | `total = delivered + filtered + released` (**STR-8**). | Copy. |
-| `NotStarted<A, B>` | A run that did not start. It returns the source and the sink with the reason. | The source and the sink are the values that the caller gave. | Returns the ownership. |
+| `Sink<T>` | The end of the stream, as a trait. The sink actor holds a value of the implementing type. `each` handles one element and gives it back in `Err` when the sink refuses it. `release` takes each element that the stream does not deliver: the elements after a cancel and the elements that `each` refused. | The implementing type is `std.Portable + std.Storable` and holds no `fn`. `each` and `release` do not block (coding standard 23). | Both consume the element. |
+| `Collected<T>` | The result of a `Collect` sink. `delivered` holds the elements that `each` took. `released` holds the elements that `release` took. | Both keep the order of arrival. | Owns the elements. |
+| `Collect<T>` | A sink that keeps the elements in a `std.hot` box. `clone` gives a second handle to the same box. | `Collect.close` reads the result after the stream has ended. | Copies only the handle. |
+| `Folder<T, Acc>` | One step of a fold. `step` gives the next accumulator from the accumulator and one element. | `step` is pure and does not block. | Consumes the accumulator and the element. |
+| `Fold<Acc, F>` | A sink that folds each delivered element with a `Folder`. It keeps the accumulator in a `std.hot` box. `release` drops the element, and the report counts it. | `Fold.close` reads the accumulator after the stream has ended. | Copies only the handle. |
+| `ToRef<T>` | A sink that sends each element to an actor with `Ref.try_tell`. A refused element comes back from `each`. `release` drops the element, and the report counts it. | The mailbox of the target must hold the elements that it has not yet handled. | Moves each element to the target. |
+| `Collect.new` | A collect sink with empty results. | It cannot fail. | Returns a new value. |
+| `Collect.close` | Frees the box and returns the result. | Call it once, after `Running.wait` has given `Done`. | Consumes the handle. |
+| `Fold.new` | A fold sink with the start accumulator `init`. | It cannot fail. | Moves the folder and `init`. |
+| `Fold.close` | Frees the box and returns the accumulator. | Call it once, after `Running.wait` has given `Done`. | Consumes the handle. |
+| `StreamReport` | The count of the elements at the end. `total` is the number of elements of the source. `delivered` counts the elements that `Sink.each` took. | `total = delivered + filtered + released` (**STR-8**). | Copy. |
+| `NotStarted<A, S, K>` | A run that did not start. It returns the source, the stage and the sink with the reason. | The values are the ones that the caller gave. | Returns the ownership. |
 | `Running` | A started stream. | Ends with `Running.cancel` or with `Waited.Done` from `Running.wait`. | Linear. |
 | `Waited` | The result of a wait. `Done` has the report. `Pending` gives the handle back. | `Pending` means that the stream runs. | Linear. `Pending` moves the handle back. |
 | `StreamConfig.standard` | A configuration with `DEFAULT_STREAM_CAPACITY`. | It cannot fail. | Returns a new value. |
-| `Flow.identity` | A flow that passes each element unchanged. | None. | Moves each element through. |
-| `Stream.enlist` | Adds the roles `<name>.pump` and `<name>.sink` for the element types `A` and `B` to a roster. | Call it in the roster function of each system that runs a stream with this name. | Borrows the roster. |
-| `Stream.run` | Starts the pump and the sink actor, and grants the first demand. | Pre: the roster has `Stream.enlist<A, B>` for `name`, and `config.capacity` is at least 1. Post: `Ok(running)`: the stream runs. `Err(n)`: no actor runs, and `n` holds the source and the sink. | Moves the source, the flow and the sink. Borrows the system for the call. |
-| `Running.wait` | Waits until the stream ends or the time ends. | `timeout_ms` is the longest wait. With `Tasks.Deterministic` the messages run after `body`, or in `run_until_idle` of the testkit. Call `run_until_idle` first, then `wait` with a short time. | Consumes the handle. `Pending` returns it. |
-| `Running.cancel` | Cancels the stream and waits for the report. | Post: both actors have stopped, and no element stays in a buffer (**STR-10**). | Consumes the handle. |
+| `Stream.enlist` | Adds the roles `<name>.pump` and `<name>.sink` for the element types `A` and `B`, the stage type `S` and the sink type `K` to a roster. | Call it in the roster function of each system that runs a stream with this name. | Borrows the roster. |
+| `Stream.run` | Starts the pump and the sink actor, and grants the first demand. | Pre: the roster has `Stream.enlist<A, B, S, K>` for `name`, and `config.capacity` is at least 1. Post: `Ok(running)`: the stream runs. `Err(n)`: no actor runs, and `n` holds the source, the stage and the sink. | Moves the source, the stage and the sink. Borrows the system for the call. |
+| `Running.wait` | Waits until the stream ends or the time ends. | `timeout_ms` is the longest wait. `Ok(Done)` has the report. `Err(StageFailed)` means that a stage failed (STR-16). With `Tasks.Deterministic` the messages run after `body`, or in `run_until_idle` of the testkit. Call `run_until_idle` first, then `wait` with a short time. | Consumes the handle. `Pending` returns it. |
+| `Running.cancel` | Cancels the stream and waits for the report. | Post: both actors have stopped, and no element stays in a buffer (**STR-10**). The call waits at most 5000 ms and then gives `Err(Timeout)`. The stream still ends. | Consumes the handle. |
 | `version` | The release of the package, `0.2.0`. | None. | None. |
 
 - **STR-1** `StreamConfig.standard()` has `capacity` 16.
-- **STR-2** `Stream.run` refuses `capacity` 0 with `Err(NotStarted { error: ZeroCapacity })`. The error holds the source and the sink.
-- **STR-3** `Stream.run` refuses a name that `Stream.enlist<A, B>` did not add, and a name with other types, with `SpawnFailed`. The error holds the source and the sink. No actor runs.
+- **STR-2** `Stream.run` refuses `capacity` 0 with `Err(NotStarted { error: ZeroCapacity })`. The error holds the source, the stage and the sink.
+- **STR-3** `Stream.run` refuses a name that `Stream.enlist` did not add, and a name with other types, with `SpawnFailed`. The error holds the source, the stage and the sink. No actor runs.
 - **STR-4** Demand: the first demand is `capacity`. The sink actor grants one more unit for each element that it handled or released. The pump sends an element only when it holds demand, and each send uses one unit (`CreditFitsBuffer` in the model).
 - **STR-5** The buffer: the mailbox of the sink actor has the capacity `capacity + 1`. Granted demand and buffered elements are together at most `capacity`, so a send of an element never finds the mailbox full. The one extra place is for the ending message (`BoundedBuffer` in the model). The mailbox of the pump has the same size: each unit of demand is one message at most, and one place is for `Cancel`.
 - **STR-6** Back-pressure: when the mailbox refuses an element (`Rejected`), the element comes back to the pump and stays there, first in the source order. The pump sets its demand to 0. It does not retry at once. It sends the element again after the next `Demand`. A refused element is never dropped (ADR 0013).
 - **STR-7** The sink handles the elements in source order (`DeliveredInOrder` in the model).
-- **STR-8** Every element of the source is counted once: `total = delivered + filtered + released`. A `FilterMap` that returns `None` counts the element as `filtered`. An element that a stopped stage did not handle goes to `dead_letter` of the stage (MBX-6), which calls `Sink.release`. The report computes `released` as `total - delivered - filtered`, so it counts these elements too (`NoLoss` in the model).
+- **STR-8** Every element of the source is counted once: `total = delivered + filtered + released`. A stage that returns `Skip` counts the element as `filtered`. The report computes `released` as `total - delivered - filtered`, so it counts each element that the stream does not deliver (`NoLoss` in the model). When a system stops in the middle of a stream, the elements in the mailbox of an actor are dead letters, and the core event `DeadLetter` reports them (MBX-6).
 - **STR-9** When the source has no more elements and the buffer is empty, the pump sends `Complete`. The sink actor then sends the report, and `Running.wait` returns `Done { report }` (`EndsEventually` in the model).
-- **STR-10** Cancel: `Running.cancel` sets the cancel token and sends `Upstream.Cancel`. Each element that the sink actor takes after the token passes to `Sink.release`, not to `Sink.each` (`NoDeliveryAfterCancel`). The pump sends no more elements (`CancelStopsEmit`) and passes each unsent element to `Sink.release`. Then the pump sends `Cancelled`, and both actors stop. No element stays in a buffer or in the pump (`CancelDrains`, `EndedMeansEmpty`).
+- **STR-10** Cancel: `Running.cancel` sets the cancel token and sends `Upstream.Cancel`. Each element that the sink actor takes after the token passes to `Sink.release`, not to `Sink.each` (`NoDeliveryAfterCancel`). The pump sends no more elements (`CancelStopsEmit`), sends a refused element again, and passes each unsent source element to `Stage.release` in source order. Then the pump sends `Cancelled`, and both actors stop. The report counts every released element. No element stays in a buffer or in the pump (`CancelDrains`, `EndedMeansEmpty`).
 - **STR-11** `Running.cancel` after the stream has completed returns the report of the completion. It releases nothing.
 - **STR-12** `Running.wait` returns `Pending { running }` when `timeout_ms` ends before the stream ends. The handle is never lost.
-- **STR-13** `Flow.identity` passes each element unchanged.
+- **STR-13** `Identity` passes each element unchanged.
 - **STR-14** A stage changes the elements and keeps the source order. `Emit` sends the new element to the sink actor in the place of the old one. `Skip` sends nothing, and the element counts as `filtered`.
 - **STR-15** A stage keeps the demand protocol (`CreditFitsBuffer`). Each `Emit` uses one unit of demand. A `Skip` uses none. The pump handles an element only when it holds demand, so the elements that it has not handled stay in the source. Back-pressure of the sink actor therefore reaches the source through the stage. A refused `Emit` stays with the pump and goes out first at the next demand (STR-6).
-- **STR-16** A `Fail` stops the stream and reports it (ADR 0014). The pump handles no more elements, passes each element that it has not handled to `Stage.release` in source order, sends `Failed { error: StageFailed }` as the ending message, and stops. The elements before the failing one reach the sink first. The step consumed the failing element, and the report counts it as released (STR-8). The pump never skips an element after a `Fail`.
-- Open item (ADR 0014): `std.Storable` refuses a `fn`, so the pump holds a `Stage` value and not a `Flow`. `Stream.run` (#38) must take a `Stage` in the place of the `Flow`. `Flow` and `Sink` stay in the signatures until #38.
+- **STR-16** A `Fail` stops the stream and reports it (ADR 0014). The pump handles no more elements, passes each element that it has not handled to `Stage.release` in source order, sends `Failed { error: StageFailed }` as the ending message, and stops. The elements before the failing one reach the sink first. The step consumed the failing element, and the report counts it as released (STR-8). The pump never skips an element after a `Fail`. `Running.wait` then returns `Err(StageFailed)`.
+- **STR-17** A `Collect` sink keeps each delivered element in `delivered` and each released element in `released`, both in order of arrival.
+- **STR-18** A `Fold` sink gives each delivered element to `Folder.step` in order. A released element is not folded.
+- **STR-19** A `ToRef` sink sends each element to its target in order, and delivers every element when the mailbox of the target has room. When the mailbox is full, `each` returns the element in `Err`, the sink actor passes it to `Sink.release`, and the report counts it as released (**STR-8**).
 - A stage handler does not block. The pump and the sink actor send with `Ref.try_tell`, and they never wait (coding standard 23).
 - The events of the core (`Enqueued`, `Rejected`, `DeadLetter`, `Stopped`) describe the two actors of a stream. Streams add no event type.
 - Limits: a stream has one flow (see the decisions above), and the pump holds the whole `Source` in memory. A lazy source, for example a socket, is a later `Source` variant through the same `Upstream` and `Downstream` protocol.

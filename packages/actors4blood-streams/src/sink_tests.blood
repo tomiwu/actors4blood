@@ -1,0 +1,16 @@
+namespace actors4blood_streams
+
+test "a collect sink keeps delivered and released elements apart" {
+    let sink = Collect.new<u64>()
+    assert Sink.each(sink, 1u64) == .Ok(())
+    Sink.release(sink, 2u64)
+    assert Collect.close(sink) == Collected { delivered: [1], released: [2] }
+}
+
+test "a fold sink folds a delivered element and drops a released element" {
+    let sink = Fold.new(Adder { }, 0u64)
+    assert Sink.each(sink, 4u64) == .Ok(())
+    Sink.release(sink, 9u64)
+    assert Sink.each(sink, 5u64) == .Ok(())
+    assert Fold.close(sink) == 9
+}

@@ -1,0 +1,91 @@
+namespace actors4blood_streams
+
+priv struct Landing<K: std.Storable> {
+    sink: K,
+    pump: actors4blood.Ref<Upstream>,
+    token: u64,
+    tap: u64,
+    total: u64,
+    delivered: u64,
+}
+
+priv fn is_cancelled(token: u64) -> bool { std.hot.try_with_box<bool, bool>(token, { b => b }) ?? true }
+
+priv fn deliver<B: std.Storable, K: Sink<B> + std.Storable>(mut l: Landing<K>, move value: B) -> () {
+    if is_cancelled(l.token) { return Sink.release(l.sink, move value) }
+    match move Sink.each(l.sink, move value) {
+        .Ok(_) => { l.delivered = l.delivered + 1 },
+        .Err(back) => Sink.release(l.sink, move back),
+    }
+}
+
+priv fn claimed_tap(tap: u64) -> Option<(
+    std.hot.BoxLease<std.sync.Sink<Result<StreamReport, StreamError>>>,
+    std.sync.Sink<Result<StreamReport, StreamError>>,
+)> {
+    let key = std.hot.box_key<std.sync.Sink<Result<StreamReport, StreamError>>>()
+    while true {
+        match move std.hot.try_box_lease<std.sync.Sink<Result<StreamReport, StreamError>>>(tap, key) {
+            .Claimed(claimed) => { return .Some(move claimed) },
+            .Busy => { },
+            .Invalid => { break },
+        }
+    }
+    .None
+}
+
+priv fn send_end(tap: u64, move end: Result<StreamReport, StreamError>) -> () {
+    let .Some(claimed) = claimed_tap(tap) else { return }
+    let (lease, sink) = move claimed
+    let _ = sink.try_send(move end)
+    std.hot.box_restore(move lease, move sink)
+}
+
+priv fn report_of<K: std.Storable>(l: Landing<K>, filtered: u64) -> StreamReport {
+    StreamReport { total: l.total, delivered: l.delivered, filtered, released: l.total - l.delivered - filtered }
+}
+
+priv fn ended<K: std.Storable>(l: Landing<K>, move end: Result<StreamReport, StreamError>) -> actors4blood.Next<Landing<K>> {
+    send_end(l.tap, move end)
+    .Stop
+}
+
+priv fn sink_step<B: std.Storable, K: Sink<B> + std.Storable>(
+    move l: Landing<K>, move m: Downstream<B>,
+) -> actors4blood.Next<Landing<K>> {
+    match move m {
+        .Element { value } => {
+            deliver<B, K>(mut l, move value)
+            let _ = actors4blood.Ref.try_tell(l.pump, Upstream.Demand { n: 1 })
+            .Continue { state: l }
+        },
+        .Complete { filtered } | .Cancelled { filtered } => ended(l, .Ok(report_of(l, filtered))),
+        .Failed { error, filtered: _ } => ended(l, .Err(error)),
+    }
+}
+
+priv fn sink_handle<B: std.Storable, K: Sink<B> + std.Storable>(
+    move h: Hold<Landing<K>>, move m: Downstream<B>,
+) -> Result<actors4blood.Next<Hold<Landing<K>>>, actors4blood.ActorError> {
+    hold_step(move h, move m, sink_step<B, K>)
+}
+
+priv fn sink_spec<B: std.Storable, K: Sink<B> + std.Portable + std.Storable>(
+    move name: str, config: StreamConfig,
+) -> actors4blood.ActorSpec<Hold<Landing<K>>, Downstream<B>> {
+    let spec = actors4blood.ActorSpec.new(name, no_hold<Landing<K>>, sink_handle<B, K>, { move _m => () })
+    spec.capacity = buffer_places(config)
+    spec
+}
+
+priv fn run_sink<B: std.Storable, K: Sink<B> + std.Portable + std.Storable>(
+    a: actors4blood.Activation,
+) -> actors4blood.Outcome {
+    a.run(sink_spec<B, K>("sink", StreamConfig.standard()))
+}
+
+priv fn spawn_sink<B: std.Storable, K: Sink<B> + std.Portable + std.Storable>(
+    mut sys: actors4blood.System, name: str, cell: u64, config: StreamConfig,
+) -> actors4blood.Ref<Downstream<B>> needs { actors4blood.EventSink } fails { actors4blood.SystemError } {
+    actors4blood.System.spawn_with(mut sys, sink_spec<B, K>("${name}.sink", config), Hold { cell, live: .None })?
+}
