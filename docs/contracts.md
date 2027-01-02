@@ -704,7 +704,7 @@ A protobuf codec (`pkg/proto`, `bproto`) is a later `impl Codec<M>` in its own p
 | `bench` | #11 |
 | streams | #36 (STR-4 to STR-7), #37, #38 |
 | net, agents | the v0.2 implementation issues of the epics #13 and #14 |
-| derives | #58 (`Actor`), #59 (clients, JSON), #60 (`Persistent`), #61 (snapshots, migration), #62 (description). Section 12 maps each rule. |
+| derives | #58 (`Actor`), #59 (JSON messages), #60 (`Persistent`), #61 (snapshots, migration), #62 (description). Section 12 maps each rule. |
 
 ## 8. Changes after this issue
 
@@ -1132,7 +1132,7 @@ pub fn version() -> str
 
 ## 12. Derives: package `packages/actors4blood-derive-reference`
 
-Derive design (issue #57, PRD decision of 2 January 2027). Namespace `actors4blood_derive_reference`. Version 0.2.0. The package is a hand-written reference. It has the signatures that the two derives generate for the services `Counter` and `Account`, so CI compiles them and compares them with this document. The deriver cannot yet generate all outputs in Blood 0.0.30 without the slices #58 to #62. Each of these slices first makes the derive produce the reference code, and then removes the matching hand-written items. A test of this package does not change.
+Derive design (issue #57, PRD decision of 2 January 2027). Namespace `actors4blood_derive_reference`. Version 0.2.0. The package is a hand-written reference. It has the signatures that the two derives generate for the services `Counter` and `Account`, so CI compiles them and compares them with this document. The deriver cannot yet generate all outputs in Blood 0.0.30 without the slices #58 to #62. Each of these slices first makes the derive produce the reference code, and then removes the matching hand-written items. The typed clients of DRV-11 stay hand-written. A test of this package does not change.
 
 Decisions for Blood 0.0.30:
 
@@ -1143,6 +1143,7 @@ Decisions for Blood 0.0.30:
 - A layer has no value, and a stored `fn` carries no `needs`. A deriver cannot name the layer `<Service>.Live` in Blood 0.0.30: the schema holds only the types of the signatures, a `uses` path is fixed in the trait, and an attribute holds no layer (ADR 0021). The generated `handle` therefore has `needs { <Service> }`. The user writes the stored handler: a plain `fn` whose body is `provide { <Service>.Live } { <Service>.handle(move s, move msg) }`. A test proved that this works on a worker with `ask` (`reference_tests.blood`). A layer that needs a host service is refused by the compiler (`service_wiring`). Slow work goes to a message (coding standard 23).
 - The user handler and the layer `provide` stay in the program. `scripts/check_repo.py` allows `provide` in tests only, so the reference holds the handler in its tests.
 - A `Msg` that has a variant with a `Reply` is a `linear enum`. `dispatch` and `dead_letter` take it by `move` and consume it once. A second use does not compile (DRV-10).
+- The prefixes `tell_`, `try_tell_` and `ask_` stay reserved for operations of `Actor` (DRV-3). Consumers use these prefixes for hand-written clients, and a later derive (#89) can generate them.
 - The prototype generated no `impl std.Json`. The JSON functions are members of the enum and use the text format of `std.Json` for an enum: `{"Add":{"n":4}}` and `"Reset"` for a variant without fields.
 
 User-written items. The state with `@derive(Eq, Show, std.Json)`, the service with its operations, the layer and, for `Persistent`, the error type and `apply`:
@@ -1176,7 +1177,7 @@ pub fn Account.migrate(
 ) -> Result<std.json.Value, actors4blood.MigrationError>
 ```
 
-Generated for `@derive(actors4blood.Actor)` on `Counter`. An operation whose last parameter is a `Reply<R>` is an ask. The other operations are tells. The deriver writes the first block (issue #58). The contract tests compile and run it. The second block is hand-written in the reference until the slice #59:
+Generated for `@derive(actors4blood.Actor)` on `Counter`. An operation whose last parameter is a `Reply<R>` is an ask. The other operations are tells. The deriver writes the first block (issue #58). The contract tests compile and run it. The deriver writes the second block in slice #59. The consumers write the typed clients of the third block by hand (ADR 0022). In the fourth block, #62 generates `Counter.describe()`:
 
 ```text
 pub linear enum Counter.Msg {
@@ -1201,7 +1202,11 @@ pub fn Counter.spec(
 pub fn Counter.Msg.encode(msg: Counter.Msg) -> Result<str, actors4blood.MessageError>
 
 pub fn Counter.Msg.decode(text: str) -> Result<Counter.Msg, actors4blood.MessageError>
+```
 
+Typed clients that the consumer can write by hand (optional):
+
+```blood
 pub fn Counter.tell_add(
     r: actors4blood.Ref<Counter.Msg>, n: u64, timeout_ms: u64,
 ) -> Result<(), actors4blood.Rejected<Counter.Msg>>
@@ -1211,7 +1216,9 @@ pub fn Counter.try_tell_add(r: actors4blood.Ref<Counter.Msg>, n: u64) -> Result<
 pub fn Counter.ask_get(
     r: actors4blood.Ref<Counter.Msg>, timeout_ms: u64,
 ) -> Result<u64, actors4blood.AskFailure<Counter.Msg>> needs { std.tasks.Tasks }
+```
 
+```blood
 pub fn Counter.describe() -> actors4blood.ActorDescription
 ```
 
@@ -1247,7 +1254,7 @@ pub fn version() -> str
 | `Counter.handle` | The handler of the spec. It has `needs { Counter }`, so the user wraps it with `provide` (DRV-7). | `Ok(Continue)` after `dispatch`. A declared operation error becomes `ActorError` with the name of the error type as reason, and supervision decides (ACT-3). | Moves state and message. |
 | `Counter.spec` | `ActorSpec.new` with the user handler and `dead_letter` (DRV-8). | The user writes the roster entry. | Moves the name. |
 | `Counter.Msg.encode`, `decode` | JSON of a message (DRV-12, DRV-13). | `decode(encode(m))` equals `m`. `decode` never gives a `Reply`. | `encode` borrows the message. |
-| `Counter.tell_add`, `try_tell_add`, `ask_get` | Typed clients of `Ref.tell`, `Ref.try_tell` and `Ref.ask` (DRV-11). | A name is `tell_`, `try_tell_` or `ask_` and the operation name. | Move the fields. A refused message returns. |
+| `Counter.tell_add`, `try_tell_add`, `ask_get` | Optional hand-written typed clients of `Ref.tell`, `Ref.try_tell` and `Ref.ask` (DRV-11). The derive does not make them. | A name is `tell_`, `try_tell_` or `ask_` and the operation name. | Move the fields. A refused message returns. |
 | `Account.Cmd` | One variant for each command: all operations except `apply` (DRV-14). | Fields are the parameters after the state. | Moves. |
 | `Account.Event` | The events. The type of the second parameter of `apply` decides (DRV-14). | Generated only when that type is named `Account.Event`. | Moves. |
 | `Account.dispatch` | Runs a command and gives the events (DRV-14, DRV-15). | Needs the layer. The `fails` row is the union of the command rows. | Moves the command. The state is read only. |
@@ -1266,9 +1273,9 @@ Rules of `Actor`:
 - **DRV-8** `spec(name, init, handle)` returns `ActorSpec.new(name, init, handle, dead_letter)`, so it has the defaults of ACT-1. `handle` is the stored handler of the user (DRV-7).
 - **DRV-9** `dead_letter` ends each `Reply` in the message with `Reply.cancel`, so `ask` fails with `Abandoned` (RPL-4, SUP-7). It never sends a value.
 - **DRV-10** A linear `Msg` is used once. A function that moves the same message into `dispatch` twice does not compile (`use_after_move`). The fixture `scripts/fixtures/reuse_message.blood` checks this in the CI job `consumers`. The slices #58 and #59 run the fixture against the generated code.
-- **DRV-11** An operation without a `Reply` gets `tell_<op>` and `try_tell_<op>`. An operation with a `Reply` as its last parameter gets `ask_<op>` only, and the `Reply` is not a parameter of the client. A client builds the variant and calls `Ref.tell` (with `timeout_ms`), `Ref.try_tell` or `Ref.ask`. An error of the send (`Rejected`, `AskFailure`) returns the message, as in MBX-4 and RPL-5.
-- **DRV-12** `encode` writes the std.Json enum format and never fails for a variant without a `Reply`. `decode` reads that format. Invalid text gives `Malformed { at }`. A tag that no variant has gives `UnknownTag { tag }`. Neither function panics (COD-2). `encode` borrows the message (COD-3). [pending]
-- **DRV-13** A variant with a `Reply` has no JSON. `encode` returns `Err(HoldsReply { tag })` and the caller still owns the message. `decode` of such a tag returns `Err(HoldsReply { tag })`. A `Reply` is never serialized. [pending]
+- **DRV-11** No derive makes typed client methods (ADR 0022). The consumer writes them by hand, or builds the message and calls `Ref.tell`, `Ref.try_tell` or `Ref.ask` directly. For an operation without a `Reply`, the consumer can write `tell_<op>` and `try_tell_<op>`. For an operation with a `Reply` as its last parameter, the consumer can write `ask_<op>`. The `Reply` is not a parameter of the client. A client builds the variant and calls `Ref.tell` (with `timeout_ms`), `Ref.try_tell` or `Ref.ask`. An error of the send (`Rejected`, `AskFailure`) returns the message, as in MBX-4 and RPL-5.
+- **DRV-12** `Actor` generates `Msg.encode` and `Msg.decode`. `encode` writes the std.Json enum format and never fails for a variant without a `Reply`. Each field of such a variant is a `std.Json` type. A variant without fields is a JSON string. A variant with one or more fields is an object with one key, the variant name. `decode` reads that format. Invalid text, a missing required field or a field of the wrong type gives `Malformed { at }`. A tag that no variant has gives `UnknownTag { tag }`. Neither function panics (COD-2). `encode` borrows the message (COD-3). [pending]
+- **DRV-13** A variant with a `Reply` has no JSON. `encode` returns `Err(HoldsReply { tag })` and the caller still owns the message. `decode` of such a tag returns `Err(HoldsReply { tag })`. A `Reply` is never serialized. Tests get a `Reply` through the public `Ref.ask`: the test starts an actor and waits until it stops. Then the test calls `Ref.ask` on the stopped actor, and the `make` closure puts the `Reply` into the variant. `Ref.ask` returns `NotSent { msg, reason: Stopped }`. The test encodes this message twice through a borrow and checks that both results are `Err(HoldsReply { tag })`. Then it ends the message with `dead_letter`. Alternatively, the handler of a running actor encodes the message that it receives. Tests need no new constructor of `Reply` and no new function of `actors4blood-testkit`. [pending]
 
 Rules of `Persistent`:
 
@@ -1281,14 +1288,15 @@ Rules of `Persistent`:
 
 Issue #42 (design of the v0.3 journal) builds on DRV-16 to DRV-18: the payload of a journal record is the text of `encode_event`, a snapshot is the text of `snapshot`, and the schema version is the `v` field.
 
-What the user still writes: the state with `@derive(Eq, Show, std.Json)`; the service with its operations; the layer `<Service>.Live`; the stored handler that wraps `<Service>.handle` with `provide { <Service>.Live }`; for `Persistent`, the error types, `apply`, a custom event enum (optional), `migrate` and default values for new fields; the roster entry (`a.run(Counter.spec(...))`); and the `spawn` call.
+What the user still writes: the state with `@derive(Eq, Show, std.Json)`; the service with its operations; the layer `<Service>.Live`; the stored handler that wraps `<Service>.handle` with `provide { <Service>.Live }`; optional typed client methods (DRV-11); for `Persistent`, the error types, `apply`, a custom event enum (optional), `migrate` and default values for new fields; the roster entry (`a.run(Counter.spec(...))`); and the `spawn` call.
 
 Pending tests and the issues that enable them:
 
 | Rules | Issue |
 |---|---|
 | DRV-5 to DRV-10 on generated code (done) | #58: the `Actor` deriver, the protocol enum, `dispatch`, `handle`, `dead_letter`, `spec` |
-| DRV-11 to DRV-13 | #59: typed clients and JSON messages |
+| DRV-11 (done, hand-written clients) | No slice: the consumer writes the clients (ADR 0022, later #89) |
+| DRV-12, DRV-13 | #59: JSON encode and decode of messages |
 | DRV-14 to DRV-16 | #60: the `Persistent` deriver, commands, events and `apply` |
 | DRV-17, DRV-18 | #61: snapshots, schema version and migration |
 | DRV-19 | #62: the description |
