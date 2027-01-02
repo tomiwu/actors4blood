@@ -61,12 +61,72 @@ SOURCE
   echo "consumer ok: a lost $type does not compile"
 }
 
+# TKT-1 to TKT-5: a project that uses the testkit and the core types spawns a probe and reads a message.
+consume_probe() {
+  local app="$tmp/consumer-probe" source="file://$repo"
+  mkdir -p "$app/src"
+  cat > "$app/package.blood" <<MANIFEST
+Package {
+    name: "consumer"
+    src: "src"
+    entry: "consumer.main"
+    toolchain: "0.0.30"
+    caps: [.Stdio, .Scheduler]
+    deps: [
+        Dep { name: "actors4blood", source: .Git { url: "$source", rev: "$rev", path: "packages/actors4blood" }, caps: [.Scheduler] }
+        Dep { name: "actors4blood_testkit", source: .Git { url: "$source", rev: "$rev", path: "packages/actors4blood-testkit" }, caps: [.Scheduler] }
+    ]
+}
+MANIFEST
+  cat > "$app/src/main.blood" <<'SOURCE'
+namespace consumer
+
+priv fn probes(mut r: actors4blood.Roster) -> () { actors4blood_testkit.Probe.enlist<u64>(mut r) }
+
+priv fn read_one(mut sys: actors4blood.System, mut p: actors4blood_testkit.Probe<u64>) -> u64
+    needs { std.tasks.Tasks } fails { actors4blood_testkit.TestkitError } {
+    let _ = actors4blood.Ref.try_tell(actors4blood_testkit.Probe.target(p), 42)
+    let _ = actors4blood_testkit.run_until_idle(mut sys)?
+    actors4blood_testkit.Probe.expect(mut p, 10)?
+}
+
+priv fn first_message(mut sys: actors4blood.System) -> Result<u64, actors4blood_testkit.TestkitError>
+    needs { std.tasks.Tasks, actors4blood.EventSink } {
+    match actors4blood_testkit.Probe.spawn<u64>(mut sys) {
+        .Err(e) => .Err(e),
+        .Ok(p) => {
+            let got = try read_one(mut sys, mut p)
+            let closed = actors4blood_testkit.Probe.close(move p)
+            match (got, closed) {
+                (.Ok(n), .Ok(_)) => .Ok(n),
+                (.Err(e), _) | (_, .Err(e)) => .Err(e),
+            }
+        },
+    }
+}
+
+pub fn main() fails { std.sys.IoError } {
+    provide { std.sys.Host, std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } {
+        let (got, _) = actors4blood.System.run(actors4blood.SystemConfig.standard(1, 1), probes, first_message) ?? return
+        match got {
+            .Ok(n) => std.sys.Stdio.write_out("probe got ${n}\n")?,
+            .Err(_) => { return },
+        }
+    }
+}
+SOURCE
+  (cd "$app" && blood pkg lock >/dev/null && blood check && blood build consumer.main -o "$app/consumer")
+  [ "$("$app/consumer")" = "probe got 42" ] || { echo "the probe consumer printed a wrong answer" >&2; exit 1; }
+  echo "consumer ok: a probe reads a message"
+}
+
 count=0
 for pkg in "$ROOT"/packages/*/package.blood; do
   consume "packages/$(basename "$(dirname "$pkg")")"
   count=$((count + 1))
 done
 [ "$count" -gt 0 ] || { echo "no package found" >&2; exit 1; }
+consume_probe
 refuse_lost Reply "send(move h, 1u64)"
 refuse_lost Shared "release(move h)"
 refuse_lost Chunked "release(move h)"

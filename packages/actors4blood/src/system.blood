@@ -5,6 +5,7 @@ pub struct SystemConfig { contexts: Vec<ContextSpec> }
 pub linear struct System {
     priv inboxes: Vec<std.sync.Sink<Activation>>, priv pools: Vec<Pool>, priv roster: Roster, priv actors: Vec<Order>,
     priv late: std.sync.Sink<Activation>, priv events: std.sync.Sink<Event>,
+    priv ready: Vec<std.sync.Channel<Activation>>,
 }
 
 @derive(Copy, Eq, Show)
@@ -22,15 +23,17 @@ pub fn System.run<R: ?Discard>(
 ) -> (R, ShutdownReport) needs { std.tasks.Tasks, EventSink } fails { SystemError } {
     if config_fault(config.contexts) is .Some(fault) { fail .InvalidConfig { fault } }
     let inboxes = open_inboxes(total_workers(config.contexts))
+    let inline = forks_run_inline()
     let late = std.sync.Channel.new<Activation>(0)
     let events = std.sync.Channel.new<Event>(0)
     let seq = std.sync.Shared.new_mutex(0u64)
     let sys = System {
         inboxes: sinks_of(inboxes), pools: pools_of(config.contexts),
         roster: roster_of(roster), actors: [], late: late.sink(), events: events.sink(),
+        ready: ready_inboxes(inline, mut inboxes),
     }
-    let result = if forks_run_inline() {
-        run_inline(inboxes, events, seq, mut sys, body)
+    let result = if inline {
+        run_inline(events, seq, mut sys, body)
     } else {
         run_workers(0, inboxes, events, seq, roster, mut sys, body)
     }
@@ -44,12 +47,19 @@ pub fn System.run<R: ?Discard>(
     (result, report)
 }
 
+priv fn ready_inboxes(
+    inline: bool, mut inboxes: Vec<std.sync.Channel<Activation>>,
+) -> Vec<std.sync.Channel<Activation>> {
+    if inline { return std.mem.replace(mut inboxes, Vec.new_linear<std.sync.Channel<Activation>>()) }
+    Vec.new_linear<std.sync.Channel<Activation>>()
+}
+
 priv fn run_inline<R: ?Discard>(
-    inboxes: Vec<std.sync.Channel<Activation>>, events: std.sync.Channel<Event>,
+    events: std.sync.Channel<Event>,
     seq: std.sync.Shared<std.sync.Mutex<u64>>, mut sys: System, body: (mut System) -> R,
 ) -> R needs { EventSink } {
     let result = body(mut sys)
-    run_until_quiet(inboxes, events, seq, sys.roster)
+    run_until_quiet(sys.ready, events, seq, sys.roster)
     close(sys)
     result
 }
@@ -81,7 +91,8 @@ priv fn deliver_late(late: std.sync.Channel<Activation>, roster: Roster) -> () {
 }
 
 priv fn stop(move sys: System) -> ShutdownReport {
-    let System { inboxes, pools, roster, actors, late, events } = move sys
+    let System { inboxes, pools, roster, actors, late, events, ready } = move sys
+    Vec.drain_with(move ready) { move inbox => std.sync.Channel.release(move inbox) }
     std.sync.Sink.release(move late)
     std.sync.Sink.release(move events)
     Vec.drain_with(move inboxes) { move inbox => std.sync.Sink.release(move inbox) }
@@ -103,8 +114,14 @@ priv fn admit<S, M: ?Discard>(mut sys: System, spec: ActorSpec<S, M>) -> (u64, u
 pub fn System.spawn<S: std.Portable + std.Storable, M: ?Discard + std.Portable + std.Storable>(
     mut sys: System, move spec: ActorSpec<S, M>,
 ) -> Ref<M> needs { EventSink } fails { SystemError } {
-    let (role, worker) = admit(mut sys, spec)?
     let state = match move (spec.init)() { .Ok(state) => state, .Err(e) => fail .InitFailed { reason: e.reason } }
+    System.spawn_with(mut sys, move spec, move state)?
+}
+
+pub fn System.spawn_with<S: std.Portable + std.Storable, M: ?Discard + std.Portable + std.Storable>(
+    mut sys: System, move spec: ActorSpec<S, M>, move state: S,
+) -> Ref<M> needs { EventSink } fails { SystemError } {
+    let (role, worker) = admit(mut sys, spec)?
     let inbox = sys.inboxes[worker].share()
     let actor = ActorId { value: sys.actors.len() + 1 }
     let .Some(order) = seat_actor(move state, spec, role, actor, move inbox, sys.late.share(), sys.events.share()) else {
@@ -117,4 +134,15 @@ pub fn System.spawn<S: std.Portable + std.Storable, M: ?Discard + std.Portable +
     }
     sys.actors.push(order)
     Ref { id: actor, order }
+}
+
+pub fn System.run_ready(mut sys: System) -> Option<u64> {
+    if sys.ready.len() == 0 { return .None }
+    let total: u64 = 0
+    let step = drain_ready(sys.ready, sys.roster)
+    while step > 0 {
+        total = total + step
+        step = drain_ready(sys.ready, sys.roster)
+    }
+    .Some(total)
 }

@@ -206,6 +206,12 @@ pub fn System.run<R: ?Discard>(
 pub fn System.spawn<S: std.Portable + std.Storable, M: ?Discard + std.Portable + std.Storable>(
     mut sys: System, move spec: ActorSpec<S, M>,
 ) -> Ref<M> needs { EventSink } fails { SystemError }
+
+pub fn System.spawn_with<S: std.Portable + std.Storable, M: ?Discard + std.Portable + std.Storable>(
+    mut sys: System, move spec: ActorSpec<S, M>, move state: S,
+) -> Ref<M> needs { EventSink } fails { SystemError }
+
+pub fn System.run_ready(mut sys: System) -> Option<u64>
 ```
 
 The roster (`roster.blood`, `seat.blood`) tells each worker which actors it can run:
@@ -240,6 +246,8 @@ System.run(SystemConfig.standard(4, 2), roster) { mut sys => ... System.spawn(mu
 | `SystemConfig.standard` | A valid configuration with the contexts `default` and `blocking`. | Pass at least 1 worker for each context. It cannot fail. | Returns a new value. |
 | `System.run` | Starts the workers of all contexts, runs `body`, and then stops all actors and all workers. | Each worker calls `roster` once. Post: no worker runs. With `Tasks.Deterministic` the messages are handled after `body` returns. | Consumes the config. Moves the result of `body` to the caller. |
 | `System.spawn` | Starts an actor. | Pre: the roster has a role `spec.name` with the same types, `spec.context` exists and `spec.capacity` is at least 1. Post: the actor has state from `init`. The returned `Ref` is valid. | Moves the spec. Borrows the system for the call. |
+| `System.spawn_with` | Starts an actor with a state that the caller gives. | As `System.spawn`, but `init` does not run. `init` runs only when a restart needs a new state. | Moves the spec and the state. Borrows the system for the call. |
+| `System.run_ready` | Handles the queued messages now, on the caller, until no message waits. | Gives `Some(n)`, with `n` the number of activations that ran, when `System.run` runs its tasks inline (`Tasks.Deterministic`). Gives `None` when real workers run the messages. It emits events that the next activation or the end of `System.run` publishes. | Borrows the system. |
 | `Roster`, `Roster.add` | The roles that the workers can run. | A name is used once. The first role with a name wins. | Copies the name. |
 | `Activation` | One step of one actor. Only the library makes it. | Pass it to `Activation.run` in the `run` function of the role. | Borrowed. |
 | `Activation.run` | Does the step with the handler of `spec`. | `spec` has the same `handle` and `dead_letter` as the spec of `System.spawn`. | Borrows the spec. |
@@ -250,6 +258,8 @@ System.run(SystemConfig.standard(4, 2), roster) { mut sys => ... System.spawn(mu
 - **SYS-1** `System.run` gives `body` a running system for a valid configuration, and returns the result of `body` with the `ShutdownReport`.
 - **SYS-2** `System.spawn` runs `init` once on the caller, before it returns. When `init` returns `Err(e)`, `spawn` fails with `InitFailed { reason }`, creates no actor and emits no event.
 - **SYS-3** When `body` returns, `System.run` closes every mailbox, stops every actor with `StopReason.Shutdown`, passes every pending message to its `dead_letter` function, waits for the workers and returns the counts.
+- **SYS-5** `System.spawn_with` gives the actor the state of the caller and does not run `init`. It fails like `System.spawn` for the other faults.
+- **SYS-6** With `Tasks.Deterministic`, `System.run_ready` handles every queued message, also the messages that handlers send, and returns `Some(count)`. A second call returns `Some(0)`. With real workers it returns `None`.
 
 ### 3.7 Supervision (`supervision.blood`)
 
@@ -477,21 +487,26 @@ Gives the release of the package, `0.1.0`. The CI job `consumers` calls it from 
 Testkit. Namespace `actors4blood_testkit`. It depends on the core package. It has probes, a deterministic run and an event log. Tests provide `std.tasks.Tasks.Deterministic` and `EventSink.Discard` or `EventLog.Memory`.
 
 ```blood
-pub enum TestkitError { Timeout, Unexpected, NotImplemented }
+pub enum TestkitError { Timeout, Unexpected, SpawnFailed, NotDeterministic }
 
-pub linear struct Probe<M> { priv target: actors4blood.Ref<M> }
+pub linear struct Probe<M: std.Portable + std.Storable> {
+    priv target: actors4blood.Ref<M>, priv tap: u64, priv inbox: std.sync.Channel<M>, priv held: Option<M>,
+}
 
 pub struct IdleReport { handled: u64 }
 
-pub fn Probe.spawn<M>(mut sys: actors4blood.System) -> Result<Probe<M>, TestkitError> needs { actors4blood.EventSink }
+pub fn Probe.enlist<M: std.Portable + std.Storable>(mut r: actors4blood.Roster) -> ()
 
-pub fn Probe.target<M>(p: Probe<M>) -> actors4blood.Ref<M>
+pub fn Probe.spawn<M: std.Portable + std.Storable>(mut sys: actors4blood.System) -> Result<Probe<M>, TestkitError>
+    needs { actors4blood.EventSink }
 
-pub fn Probe.expect<M>(mut p: Probe<M>, timeout_ms: u64) -> Result<M, TestkitError> needs { std.tasks.Tasks }
+pub fn Probe.target<M: std.Portable + std.Storable>(p: Probe<M>) -> actors4blood.Ref<M>
 
-pub fn Probe.expect_silence<M>(mut p: Probe<M>, within_ms: u64) -> Result<(), TestkitError> needs { std.tasks.Tasks }
+pub fn Probe.expect<M: std.Portable + std.Storable>(mut p: Probe<M>, timeout_ms: u64) -> Result<M, TestkitError> needs { std.tasks.Tasks }
 
-pub fn Probe.close<M>(move p: Probe<M>) -> Result<Vec<M>, TestkitError>
+pub fn Probe.expect_silence<M: std.Portable + std.Storable>(mut p: Probe<M>, within_ms: u64) -> Result<(), TestkitError> needs { std.tasks.Tasks }
+
+pub fn Probe.close<M: std.Portable + std.Storable>(move p: Probe<M>) -> Result<Vec<M>, TestkitError>
 
 pub fn run_until_idle(mut sys: actors4blood.System) -> Result<IdleReport, TestkitError> needs { std.tasks.Tasks }
 
@@ -506,15 +521,16 @@ pub fn version() -> str
 
 | Item | Purpose | Preconditions and postconditions | Ownership |
 |---|---|---|---|
-| `TestkitError` | `Timeout`: no message in time. `Unexpected`: a message arrived when none should. | None. | Copy. |
+| `TestkitError` | `Timeout`: no message in time. `Unexpected`: a message arrived when none should. `SpawnFailed`: the system refused the probe (no `Probe.enlist` in the roster, or no free slot). `NotDeterministic`: `run_until_idle` needs `Tasks.Deterministic`. | None. | Copy. |
 | `Probe<M>` | An actor that keeps the messages that it gets, for a test to read. | Ends with `Probe.close`. | Linear. |
 | `IdleReport` | The result of `run_until_idle`. `handled` is the number of messages handled. | None. | Copy. |
-| `Probe.spawn` | Starts a probe actor on a system. | Post: `target` is a valid ref. | Borrows the system. |
+| `Probe.enlist` | Adds the role `probe` for the message type `M` to a roster. | Call it in the roster function of each system that spawns a probe. A roster holds one probe type. `M` is not linear. | Borrows the roster. |
+| `Probe.spawn` | Starts a probe actor on a system. | Pre: the roster has `Probe.enlist<M>`. Post: `target` is a valid ref. | Borrows the system. |
 | `Probe.target` | The ref that senders use. | None. | Returns a copy of the ref. |
 | `Probe.expect` | Waits for the next message. | Gives the messages in arrival order. | Moves the message to the caller. |
-| `Probe.expect_silence` | Checks that no message arrives in the time. | `Unexpected` when a message arrives. | Keeps the message in the probe. |
-| `Probe.close` | Ends the probe. | Returns the messages that the test did not read. | Consumes the probe. |
-| `run_until_idle` | Runs the system until every mailbox is empty and no handler runs. | Deterministic with `Tasks.Deterministic`. | Borrows the system. |
+| `Probe.expect_silence` | Checks that no message arrives in the time. | `Unexpected` when a message arrives. | Keeps the message in the probe. The next `expect` returns it. |
+| `Probe.close` | Ends the probe. | Returns the messages that the probe actor handled and the test did not read. A message that the actor did not handle yet goes to the dead letters of `System.run`: call `run_until_idle` first. The actor stops when it gets the next message. | Consumes the probe. |
+| `run_until_idle` | Runs the system until every mailbox is empty and no handler runs. | Deterministic with `Tasks.Deterministic`. With real workers it fails with `NotDeterministic`. Uses `System.run_ready`. | Borrows the system. |
 | `EventLog` | Reads the events that `EventLog.Memory` recorded. | None. | Moves the records to the caller. |
 | `EventLog.Memory` | A fake `EventSink` that keeps the records in memory. | For tests only. | Owns the records. |
 | `version` | The release of the package, `0.1.0`. | None. | None. |
@@ -525,6 +541,7 @@ pub fn version() -> str
 - **TKT-4** `Probe.close` returns every message that the test did not read. No message is lost.
 - **TKT-5** `run_until_idle` returns when no mailbox holds a message and no handler runs. With `Tasks.Deterministic` the same input gives the same `IdleReport`.
 - **TKT-6** `EventLog.Memory` records the events in `seq` order. `EventLog.take` returns them and empties the log.
+- **TKT-7** `Probe.expect_silence` returns `Ok` when no message arrives in `within_ms`. It fails with `Unexpected` when one arrives. The next `Probe.expect` returns that message first.
 
 ## 5. Package `bench`
 

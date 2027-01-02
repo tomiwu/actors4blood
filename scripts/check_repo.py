@@ -70,6 +70,8 @@ REAL_HANDLER = re.compile(r"\bstd\.sys\.(?:Host|SystemFs)\b")
 FOREIGN_CODE = re.compile(r"\bstd\.Unsafe\b|\bextern\b|@export\b|@ptr\b|\ballow_ffi\b")
 TRAPPING_CODE = re.compile(r"\bassert\b|\bpanic\b|\btodo\b|\bunimplemented\b|\bunreachable\b|\babort\b|\.unwrap\(")
 PROVIDE = re.compile(r"\bprovide\b")
+BUSY_AS_INVALID = re.compile(r"\.Busy\s*\|\s*\.Invalid|\.Invalid\s*\|\s*\.Busy")
+THREAD_BOX = re.compile(r"std\.hot\.try_box_new<")
 TOP_ITEM = re.compile(r"^[^\s}@].*", re.M)
 MAIN_FN = re.compile(r"(?:pub\s+)?fn\s+main\b")
 NAMESPACE = re.compile(r"^namespace\s+(\w+)\s*$", re.M)
@@ -91,6 +93,10 @@ def check_blood(path, text, package):
         (len(comment_lines) > COMMENT_LIMITS.get(path, MAX_COMMENT_LINES),
          f"{len(comment_lines)} comment lines, the maximum is {COMMENT_LIMITS.get(path, MAX_COMMENT_LINES)}"),
         (package and NAMESPACE.findall(code)[:1] != [package], f"the namespace must be {package}"),
+        (path.endswith("actors4blood-testkit/src/probe.blood") and BUSY_AS_INVALID.search(code),
+         "a Busy probe box must retry, not take the Invalid path"),
+        (path.endswith("actors4blood-testkit/src/probe.blood") and THREAD_BOX.search(code),
+         "a probe box must be shared, because a worker thread leases it"),
     ]
     return [f"{path}: {message}" for failed, message in rules if failed]
 
