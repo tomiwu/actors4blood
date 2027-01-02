@@ -1,0 +1,65 @@
+namespace bench
+
+priv fn actors_run(scenario: Scenario, load: Load) -> Result<u64, BenchError>
+    needs { std.tasks.Tasks, actors4blood.EventSink } {
+    match scenario {
+        .Tell => actors_tell(load),
+        .Ask => actors_ask(load),
+        .Many => actors_many(load),
+        .TellInline => inline_actors_tell(load),
+        .ManyInline => inline_actors_many(load),
+    }
+}
+
+priv fn pulse_run(scenario: Scenario, load: Load) -> Result<u64, BenchError> needs { std.tasks.Tasks } {
+    match scenario {
+        .Tell => pulse_tell(load),
+        .Ask => pulse_ask(load),
+        .Many => pulse_many(load),
+        .TellInline | .ManyInline => .Err(.Refused),
+    }
+}
+
+priv fn channels_run(scenario: Scenario, load: Load) -> Result<u64, BenchError> needs { std.tasks.Tasks } {
+    match scenario {
+        .Tell => channels_tell(load),
+        .Ask => channels_ask(load),
+        .Many => channels_many(load),
+        .TellInline => inline_channels_tell(load),
+        .ManyInline => .Err(.Refused),
+    }
+}
+
+priv fn run_once(scenario: Scenario, library: Library, load: Load) -> Result<u64, BenchError>
+    needs { std.tasks.Tasks, actors4blood.EventSink } {
+    match library {
+        .Actors4blood => actors_run(scenario, load),
+        .Pulse => pulse_run(scenario, load),
+        .Channels => channels_run(scenario, load),
+    }
+}
+
+priv fn timed_runs(scenario: Scenario, library: Library, load: Load, repeats: u64) -> Result<Vec<u64>, BenchError>
+    needs { std.tasks.Tasks, actors4blood.EventSink } {
+    let times: Vec<u64> = []
+    for _ in 0..repeats {
+        match run_once(scenario, library, load) {
+            .Ok(ns) => times.push(ns),
+            .Err(e) => { return .Err(e) },
+        }
+    }
+    .Ok(times)
+}
+
+priv fn measure(scenario: Scenario, library: Library, load: Load, repeats: u64) -> Result<Measure, BenchError>
+    needs { std.tasks.Tasks, actors4blood.EventSink } {
+    match timed_runs(scenario, library, load, repeats) {
+        .Ok(times) => .Ok(Measure { scenario, library, ns_per_op: fastest(times) / load.messages }),
+        .Err(e) => .Err(e),
+    }
+}
+
+priv fn measure_all(plan: [(Scenario, Library)], repeats: u64, loads: (Scenario) -> Load) -> Vec<Result<Measure, BenchError>>
+    needs { std.tasks.Tasks, actors4blood.EventSink } {
+    plan.map({ p => measure(p.0, p.1, loads(p.0), repeats) })
+}

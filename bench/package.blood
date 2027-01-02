@@ -2,6 +2,10 @@ Package {
     name: "bench"
     version: "0.1.0"
     src: "src"
-    caps: [.Scheduler]
-    deps: [Dep { name: "actors4blood", caps: [.Scheduler] }]
+    entry: "bench.main"
+    caps: [.Stdio, .Scheduler]
+    deps: [
+        Dep { name: "actors4blood", caps: [.Scheduler] }
+        Dep { name: "pulse", source: .Git { url: "https://github.com/rbobillot/pulse", rev: "38cfe56e596004351f4e5617a311ed11f909d09c" }, caps: [.Scheduler] }
+    ]
 }

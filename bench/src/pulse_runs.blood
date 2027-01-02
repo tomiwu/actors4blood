@@ -1,0 +1,78 @@
+namespace bench
+
+priv enum Note { Add(u64), Total(pulse.Reply<u64>) }
+
+priv impl pulse.Message for Note {
+    fn decline(move msg: Note) {
+        match move msg {
+            .Add(_) => { },
+            .Total(reply) => reply.decline(),
+        }
+    }
+}
+
+priv fn tally(mut total: u64, move msg: Note) {
+    match move msg {
+        .Add(n) => total += n,
+        .Total(reply) => reply.send(total),
+    }
+}
+
+priv fn pulse_total(r: pulse.Ref<Note>) -> Result<u64, BenchError> {
+    match try r.ask({ move reply => Note.Total(reply) }) {
+        .Ok(total) => .Ok(total),
+        .Err(_) => .Err(.Lost),
+    }
+}
+
+priv fn pulse_tell_all(r: pulse.Ref<Note>, messages: u64) -> bool {
+    let ok = true
+    for _ in 0..messages { ok = (try r.send(Note.Add(1))) is .Ok(_) && ok }
+    ok
+}
+
+priv fn pulse_tell(load: Load) -> Result<u64, BenchError> needs { std.tasks.Tasks } {
+    pulse.spawn(0, MAILBOX, tally) { r =>
+        let start = std.perf.now_ns()
+        checked(pulse_tell_all(r, load.messages) && pulse_total(r) == .Ok(load.messages), start)
+    }
+}
+
+priv fn pulse_asks(r: pulse.Ref<Note>, asks: u64) -> bool {
+    let ok = true
+    for _ in 0..asks { ok = pulse_total(r) == .Ok(0) && ok }
+    ok
+}
+
+priv fn pulse_ask(load: Load) -> Result<u64, BenchError> needs { std.tasks.Tasks } {
+    pulse.spawn(0, MAILBOX, tally) { r =>
+        let start = std.perf.now_ns()
+        checked(pulse_asks(r, load.messages), start)
+    }
+}
+
+priv fn pulse_round(refs: [pulse.Ref<Note>], rounds: u64) -> bool {
+    let ok = true
+    for _ in 0..rounds { for r in refs { ok = pulse_tell_all(r, 1) && ok } }
+    ok
+}
+
+priv fn pulse_sum(refs: [pulse.Ref<Note>]) -> Result<u64, BenchError> {
+    refs.fold(.Ok(0u64), { acc, r =>
+        match (move acc, pulse_total(r)) {
+            (.Ok(sum), .Ok(n)) => .Ok(sum + n),
+            _ => .Err(.Lost),
+        }
+    })
+}
+
+priv fn pulse_many(load: Load) -> Result<u64, BenchError> needs { std.tasks.Tasks } {
+    pulse.pool(load.workers, MAILBOX, tally) { pool =>
+        let refs: Vec<pulse.Ref<Note>> = [pool.start(0) for _ in 0..load.actors]
+        let start = std.perf.now_ns()
+        let sent = pulse_round(refs, load.messages / load.actors)
+        let seen = pulse_sum(refs)
+        for r in move refs { r.release() }
+        checked(sent && seen == .Ok(load.messages), start)
+    }
+}

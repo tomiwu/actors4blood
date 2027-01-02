@@ -1,0 +1,9 @@
+namespace bench
+
+test "plain channels deliver every message of each scenario" {
+    provide { std.tasks.PoolTasks } {
+        assert channels_tell(SMALL) is .Ok(_)
+        assert channels_ask(SMALL) is .Ok(_)
+        assert channels_many(SMALL) is .Ok(_)
+    }
+}

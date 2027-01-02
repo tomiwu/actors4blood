@@ -22,6 +22,7 @@ analyze() {
     members="$members, \"deps/$(basename "$other")\""
   done
   printf 'Workspace {\n    members: [%s]\n}\n' "$members" > "$copy/workspace.blood"
+  cp "$ROOT/package.lock" "$copy/package.lock"
   "$tmp/crap4blood" "$copy" --threshold "$THRESHOLD" > "$tmp/report" || { cat "$tmp/report" >&2; exit 1; }
   cat "$tmp/report" >&2
   sed -n 's/^PASS \([0-9][0-9]*\) functions$/\1/p' "$tmp/report"

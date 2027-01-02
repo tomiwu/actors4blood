@@ -1,0 +1,12 @@
+Lock {
+  deps: [
+    LockedDep {
+      name: "pulse"
+      url: "https://github.com/rbobillot/pulse"
+      version: "0.6.0"
+      commit: "38cfe56e596004351f4e5617a311ed11f909d09c"
+      hash: "blake3:067004155052d6cbac5b15d0e8321f2377173f7441b54e764af8a7da37b80784"
+      caps: [.Scheduler]
+    }
+  ]
+}

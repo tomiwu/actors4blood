@@ -9,89 +9,111 @@
   },
   "benchmarks": {
     "bench.bench_chunked_1k": {
-      "median_ns": 608.4,
+      "median_ns": 538.2,
       "allocs": 6.0,
       "heap_bytes": 1200.0
     },
     "bench.bench_chunked_1m": {
-      "median_ns": 181868.1,
+      "median_ns": 160994.9,
       "allocs": 6.0,
       "heap_bytes": 786864.0
     },
     "bench.bench_chunked_64k": {
-      "median_ns": 12819.2,
+      "median_ns": 9342.0,
       "allocs": 6.0,
       "heap_bytes": 49584.0
     },
     "bench.bench_chunked_rows": {
-      "median_ns": 4454.6,
+      "median_ns": 2463.5,
       "allocs": 6.0,
       "heap_bytes": 18864.0
     },
     "bench.bench_copy_1k": {
-      "median_ns": 101.9,
+      "median_ns": 74.9,
       "allocs": 1.0,
       "heap_bytes": 1032.0
     },
     "bench.bench_copy_1m": {
-      "median_ns": 36161.4,
+      "median_ns": 34025.7,
       "allocs": 1.0,
       "heap_bytes": 1048584.0
     },
     "bench.bench_copy_64k": {
-      "median_ns": 1660.2,
+      "median_ns": 1386.2,
       "allocs": 1.0,
       "heap_bytes": 65544.0
     },
     "bench.bench_copy_parts_1k": {
-      "median_ns": 322.9,
+      "median_ns": 275.4,
       "allocs": 5.0,
       "heap_bytes": 2088.0
     },
     "bench.bench_copy_parts_1m": {
-      "median_ns": 73613.3,
+      "median_ns": 55683.5,
       "allocs": 5.0,
       "heap_bytes": 2097192.0
     },
     "bench.bench_copy_parts_64k": {
-      "median_ns": 2211.9,
+      "median_ns": 1885.8,
       "allocs": 5.0,
       "heap_bytes": 131112.0
     },
     "bench.bench_copy_parts_rows": {
-      "median_ns": 99625.6,
+      "median_ns": 85483.7,
       "allocs": 1031.0,
       "heap_bytes": 1142840.0
     },
     "bench.bench_move_1k": {
-      "median_ns": 61.8,
+      "median_ns": 55.8,
       "allocs": 0.0,
       "heap_bytes": 0.0
     },
     "bench.bench_move_1m": {
-      "median_ns": 63.4,
+      "median_ns": 59.9,
       "allocs": 0.0,
       "heap_bytes": 0.0
     },
     "bench.bench_move_64k": {
-      "median_ns": 61.4,
+      "median_ns": 51.9,
       "allocs": 0.0,
       "heap_bytes": 0.0
     },
     "bench.bench_shared_1k": {
-      "median_ns": 74.1,
+      "median_ns": 63.5,
       "allocs": 0.0,
       "heap_bytes": 0.0
     },
     "bench.bench_shared_1m": {
-      "median_ns": 67.1,
+      "median_ns": 58.9,
       "allocs": 0.0,
       "heap_bytes": 0.0
     },
     "bench.bench_shared_64k": {
-      "median_ns": 67.1,
+      "median_ns": 57.7,
       "allocs": 0.0,
       "heap_bytes": 0.0
+    }
+  },
+  "versus": {
+    "max_growth_percent": 20,
+    "yardstick_ns": 8153060,
+    "gated": [
+      "tell_inline/actors4blood",
+      "many_inline/actors4blood"
+    ],
+    "ns_per_op": {
+      "ask/actors4blood": 10223,
+      "ask/channels": 842,
+      "ask/pulse": 643,
+      "many/actors4blood": 3913,
+      "many/channels": 528,
+      "many/pulse": 181,
+      "many_inline/actors4blood": 839,
+      "tell/actors4blood": 2389,
+      "tell/channels": 54,
+      "tell/pulse": 43,
+      "tell_inline/actors4blood": 526,
+      "tell_inline/channels": 51
     }
   }
 }

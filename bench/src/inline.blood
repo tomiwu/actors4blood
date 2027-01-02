@@ -1,0 +1,79 @@
+namespace bench
+
+priv fn offer(r: actors4blood.Ref<Call>, messages: u64) -> bool {
+    let ok = true
+    for _ in 0..messages { ok = sent(actors4blood.Ref.try_tell(r, Call.Add(1))) && ok }
+    ok
+}
+
+priv fn flush(mut sys: actors4blood.System) -> Result<u64, BenchError> {
+    match actors4blood.System.run_ready(mut sys) {
+        .Some(handled) => .Ok(handled),
+        .None => .Err(.Refused),
+    }
+}
+
+priv fn add_flush(mut sys: actors4blood.System, handled: u64) -> Result<u64, BenchError> {
+    match flush(mut sys) {
+        .Ok(n) => .Ok(handled + n),
+        .Err(e) => .Err(e),
+    }
+}
+
+priv fn inline_batches(mut sys: actors4blood.System, r: actors4blood.Ref<Call>, messages: u64) -> Result<bool, BenchError> {
+    let (ok, handled, left) = (true, 0u64, messages)
+    while left > 0 {
+        let batch = std.num.min(left, MAILBOX)
+        ok = offer(r, batch) && ok
+        handled = add_flush(mut sys, handled)?
+        left = left - batch
+    }
+    .Ok(ok && handled >= messages)
+}
+
+priv fn inline_actors_tell(load: Load) -> Result<u64, BenchError> needs { std.tasks.Tasks, actors4blood.EventSink } {
+    timed(load, { mut sys =>
+        with_refs(spawned(mut sys, 1), { refs =>
+            let start = std.perf.now_ns()
+            match inline_batches(mut sys, refs[0], load.messages) {
+                .Ok(ok) => checked(ok, start),
+                .Err(e) => .Err(e),
+            }
+        })
+    })
+}
+
+priv fn offer_rounds(refs: [actors4blood.Ref<Call>], rounds: u64) -> bool {
+    let ok = true
+    for _ in 0..rounds { for r in refs { ok = offer(r, 1) && ok } }
+    ok
+}
+
+priv fn inline_actors_many(load: Load) -> Result<u64, BenchError> needs { std.tasks.Tasks, actors4blood.EventSink } {
+    timed(load, { mut sys =>
+        with_refs(spawned(mut sys, load.actors), { refs =>
+            let start = std.perf.now_ns()
+            let ok = offer_rounds(refs, load.messages / load.actors)
+            match flush(mut sys) {
+                .Ok(handled) => checked(ok && handled >= load.messages, start),
+                .Err(e) => .Err(e),
+            }
+        })
+    })
+}
+
+priv fn bounce(inbox: std.sync.Channel<u64>, messages: u64) -> u64 {
+    let total = 0u64
+    for _ in 0..messages { let _ = inbox.try_send(1) }
+    while (inbox.try_recv()) is .Ok(value) { total = total + value }
+    total
+}
+
+priv fn inline_channels_tell(load: Load) -> Result<u64, BenchError> {
+    let inbox = std.sync.Channel.new<u64>(MAILBOX)
+    defer std.sync.Channel.release(move inbox)
+    let start = std.perf.now_ns()
+    let total = 0u64
+    for _ in 0..load.messages / MAILBOX { total = total + bounce(inbox, MAILBOX) }
+    checked(total == load.messages / MAILBOX * MAILBOX, start)
+}

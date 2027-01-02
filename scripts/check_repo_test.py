@@ -77,6 +77,12 @@ class TextRulesTest(unittest.TestCase):
         self.assertTrue(c.check_text(".sandcastle/.env", "x"))
         self.assertEqual(c.check_text(".sandcastle/.env.example", "x"), [])
 
+    def test_a_git_dependency_needs_a_fetch_in_the_bench_script(self):
+        git = {"bench/package.blood": 'Dep { source: .Git { url: "u" } }'}
+        self.assertTrue(c.check_git_deps({**git, "scripts/bench.sh": "blood bench bench\n"}))
+        self.assertEqual(c.check_git_deps({**git, "scripts/bench.sh": "blood pkg fetch\nblood bench\n"}), [])
+        self.assertEqual(c.check_git_deps({"a/package.blood": "Package {}", "scripts/bench.sh": ""}), [])
+
     def test_a_home_directory_of_a_person_fails(self):
         self.assertTrue(c.check_text("a.md", "/home/" + "alice/project/"))
 

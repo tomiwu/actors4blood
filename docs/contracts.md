@@ -583,12 +583,18 @@ pub fn bench_copy_parts_1m(mut b: std.perf.Bencher) -> u64
 pub fn bench_chunked_rows(mut b: std.perf.Bencher) -> u64
 
 pub fn bench_copy_parts_rows(mut b: std.perf.Bencher) -> u64
+
+pub fn main() fails { std.sys.IoError }
 ```
 
 - **BCH-1** A public benchmark takes a `Bencher` and returns a `u64` that the optimizer keeps. It uses no network and no real clock outside `Bencher`.
 - The sharing benchmarks (Q22) send a buffer of 1 KiB, 64 KiB or 1 MiB through a channel with one place: as a copy, by move, as a `Shared<T>` handle, and in 4 parts with `Chunked<T>` or with copied parts. The `rows` benchmarks send 1024 elements that own 1 KiB each.
 - The job `bench` fails when the allocations or the heap bytes of a benchmark are more than 20% above the baseline, or when a benchmark of `faster_than` is not faster than its copying benchmark in the same run. The baseline time is information only (ADR 0007).
-- Issue #11 adds the benchmarks of Q21: actors4blood against pulse and plain channels. Each new function needs a line in the block above and a new ADR.
+- **BCH-2** `main` is the program `bench.main`. It provides the real handlers (`std.tasks.PoolTasks`) and runs three scenarios for actors4blood, for pulse and for plain channels: `tell` (one sender, one actor, a bounded mailbox), `ask` (one asker, one actor, answers one after the other) and `many` (1,000 actors on 4 workers). Each run checks that every message arrived. It prints one JSON report, with `"ok": false` when a run lost a message. It uses no network.
+- **BCH-3** `main` also runs the inline scenarios on `std.tasks.Tasks.Deterministic`, on one thread: `tell_inline` and `many_inline` for actors4blood, and `tell_inline` for plain channels. The report holds `yardstick_ns`, the time of a fixed loop of the same run. A result is the fastest of its repeats, in nanoseconds for one message.
+- **BCH-4** The job `bench` fails when an inline time of actors4blood is more than 20% above the baseline, after the baseline is scaled by the `yardstick_ns` of the same run. The threaded times and the times of pulse and plain channels are in the baseline and in the log. They are information only, because the wake-up of a thread changes them by more than 20% on one machine (ADR 0011).
+- pulse is a Git dependency of `bench`, pinned to a commit. It builds on Blood 0.0.30 as a dependency. Its own tests do not build on 0.0.30, and the workspace does not run them.
+- The public item `main` is the only public item of the comparison. The scenario functions are `priv`.
 
 ## 6. Later packages (v0.2 to v0.4)
 

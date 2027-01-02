@@ -1,0 +1,27 @@
+namespace bench
+
+priv fn small(_scenario: Scenario) -> Load { SMALL }
+
+test "each library runs each threaded scenario" {
+    provide { std.tasks.PoolTasks, actors4blood.EventSink.Discard } {
+        let all = measure_all(threaded(), 1, small)
+        assert all.len() == 9
+        assert [r for r in all if r is .Err(_)] == []
+    }
+}
+
+test "each inline scenario runs and a measure holds the time of one message" {
+    provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } {
+        let all = measure_all(inline(), 2, small)
+        assert all.len() == 3
+        assert [m for r in all if r is .Ok(m) && m.scenario == Scenario.TellInline].len() == 2
+    }
+}
+
+test "pulse has no inline run, and a lost run stops the repeats" {
+    provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } {
+        assert run_once(.TellInline, .Pulse, SMALL) == .Err(.Refused)
+        assert run_once(.ManyInline, .Channels, SMALL) == .Err(.Refused)
+        assert measure(.TellInline, .Pulse, SMALL, 3) == .Err(.Refused)
+    }
+}
