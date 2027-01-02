@@ -1,0 +1,183 @@
+namespace actors4blood_derive_reference
+
+@derive(Eq, Show)
+struct TallyState { count: u64 }
+
+@derive(Eq, Show)
+struct TallyError { limit: u64 }
+
+@derive(Eq, Show)
+enum GateError { Closed, Jammed { by: u64 } }
+
+@derive(actors4blood.Actor)
+service Tally {
+    fn add(mut state: TallyState, n: u64) -> ()
+    fn reset(mut state: TallyState) -> ()
+    fn get(state: TallyState, move reply: actors4blood.Reply<u64>) -> ()
+}
+
+@derive(actors4blood.Actor)
+service Limit {
+    fn bounded(mut state: TallyState, n: u64) -> () fails { TallyError }
+    fn gated(state: TallyState, n: u64) -> () fails { GateError }
+}
+
+layer Tally.Live: Tally {
+    fn add(mut state: TallyState, n: u64) -> () { state.count = state.count + n }
+    fn reset(mut state: TallyState) -> () { state.count = 0 }
+    fn get(state: TallyState, move reply: actors4blood.Reply<u64>) -> () { let _ = actors4blood.Reply.send<u64>(move reply, state.count) }
+}
+
+layer Limit.Live: Limit {
+    fn gated(state: TallyState, n: u64) -> () fails { GateError } {
+        if n == 0 { fail GateError.Closed }
+        fail GateError.Jammed { by: n }
+    }
+
+    fn bounded(mut state: TallyState, n: u64) -> () fails { TallyError } {
+        if state.count + n > 10 { fail TallyError { limit: 10 } }
+        state.count = state.count + n
+    }
+}
+
+priv fn tally_init() -> Result<TallyState, actors4blood.ActorError> { .Ok(TallyState { count: 1 }) }
+
+priv fn tally_handle(move s: TallyState, move msg: Tally.Msg) -> Result<actors4blood.Next<TallyState>, actors4blood.ActorError> {
+    provide { Tally.Live } { Tally.handle(move s, move msg) }
+}
+
+priv fn tally_step(move msg: Tally.Msg, count: u64) -> Option<u64> {
+    match tally_handle(TallyState { count }, move msg) {
+        .Ok(.Continue { state }) => .Some(state.count),
+        _ => .None,
+    }
+}
+
+priv fn limit_error(move msg: Limit.Msg) -> Option<actors4blood.ActorError> {
+    provide { Limit.Live } { Limit.handle(TallyState { count: 1 }, move msg).err() }
+}
+
+priv fn tally_run(a: actors4blood.Activation) -> actors4blood.Outcome { a.run(Tally.spec("tally", tally_init, tally_handle)) }
+
+priv fn tally_roster(mut r: actors4blood.Roster) -> () { r.add("tally", tally_run) }
+
+priv fn answer(r: actors4blood.Ref<Tally.Msg>) -> Option<u64> needs { std.tasks.Tasks } {
+    match move actors4blood.Ref.ask<Tally.Msg, u64>(r, { move reply => Tally.Msg.Get { reply } }, 5000) {
+        .Ok(total) => .Some(total),
+        .Err(.NotSent { msg, reason: _ }) => {
+            Tally.dead_letter(move msg)
+            .None
+        },
+        .Err(.Unanswered { error: _ }) => .None,
+    }
+}
+
+priv fn told(r: actors4blood.Ref<Tally.Msg>, move msg: Tally.Msg) -> bool {
+    match move actors4blood.Ref.tell<Tally.Msg>(r, move msg, 5000) {
+        .Ok(_) => true,
+        .Err(rejected) => {
+            let actors4blood.Rejected { msg: lost, reason: _ } = move rejected
+            Tally.dead_letter(move lost)
+            false
+        },
+    }
+}
+
+priv fn add_reset_get(r: actors4blood.Ref<Tally.Msg>) -> Option<(u64, u64)> needs { std.tasks.Tasks } {
+    if !told(r, Tally.Msg.Add { n: 4 }) { return .None }
+    let five = answer(r)
+    if !told(r, Tally.Msg.Reset) { return .None }
+    match (five, answer(r)) {
+        (.Some(a), .Some(b)) => .Some((a, b)),
+        _ => .None,
+    }
+}
+
+priv fn on_tally() -> Option<(u64, u64)> needs { std.tasks.Tasks, actors4blood.EventSink } {
+    let run = try actors4blood.System.run(actors4blood.SystemConfig.standard(1, 1), tally_roster) { mut sys =>
+        match try actors4blood.System.spawn(mut sys, Tally.spec("tally", tally_init, tally_handle)) {
+            .Ok(r) => add_reset_get(r),
+            .Err(_) => Option.None,
+        }
+    }
+    match run { .Ok((found, _)) => found, .Err(_) => .None }
+}
+
+priv fn limit_init() -> Result<TallyState, actors4blood.ActorError> { .Ok(TallyState { count: 1 }) }
+
+priv fn limit_handle(move s: TallyState, move msg: Limit.Msg) -> Result<actors4blood.Next<TallyState>, actors4blood.ActorError> {
+    provide { Limit.Live } { Limit.handle(move s, move msg) }
+}
+
+priv fn limit_run(a: actors4blood.Activation) -> actors4blood.Outcome { a.run(Limit.spec("limit", limit_init, limit_handle)) }
+
+priv fn limit_roster(mut r: actors4blood.Roster) -> () { r.add("limit", limit_run) }
+
+priv fn stopped_tell(r: actors4blood.Ref<Limit.Msg>) -> bool {
+    match move actors4blood.Ref.try_tell<Limit.Msg>(r, Limit.Msg.Bounded { n: 1 }) {
+        .Ok(_) => false,
+        .Err(rejected) => {
+            let actors4blood.Rejected { msg, reason } = move rejected
+            Limit.dead_letter(move msg)
+            reason == .Stopped
+        },
+    }
+}
+
+priv fn wait_stopped(r: actors4blood.Ref<Limit.Msg>) -> bool {
+    let n: u64 = 0
+    while n < 10000 {
+        if stopped_tell(r) { return true }
+        n = n + 1
+    }
+    false
+}
+
+priv fn stopped_after_error() -> Option<bool> needs { std.tasks.Tasks, actors4blood.EventSink } {
+    let run = try actors4blood.System.run(actors4blood.SystemConfig.standard(1, 1), limit_roster) { mut sys =>
+        match try actors4blood.System.spawn(mut sys, Limit.spec("limit", limit_init, limit_handle)) {
+            .Ok(r) => {
+                let _ = actors4blood.Ref.tell<Limit.Msg>(r, Limit.Msg.Bounded { n: 20 }, 5000)
+                Option.Some(wait_stopped(r))
+            },
+            .Err(_) => Option.None,
+        }
+    }
+    match run { .Ok((found, _)) => found, .Err(_) => .None }
+}
+
+test "dispatch moves the message into the matching operation" {
+    provide { Tally.Live } {
+        let state = TallyState { count: 1 }
+        Tally.dispatch(mut state, move Tally.Msg.Add { n: 4 })
+        assert state.count == 5
+        Tally.dispatch(mut state, move Tally.Msg.Reset)
+        assert state.count == 0
+    }
+}
+
+test "handle continues with the state after an operation" {
+    assert tally_step(Tally.Msg.Add { n: 2 }, 1) == .Some(3)
+    assert tally_step(Tally.Msg.Reset, 5) == .Some(0)
+}
+
+test "a declared operation error becomes the ActorError of supervision" {
+    assert limit_error(Limit.Msg.Bounded { n: 20 }) == .Some(actors4blood.ActorError { reason: "TallyError" })
+}
+
+test "an enum error is mapped in the same way" {
+    assert limit_error(Limit.Msg.Gated { n: 0 }) == .Some(actors4blood.ActorError { reason: "GateError" })
+    assert limit_error(Limit.Msg.Gated { n: 3 }) == .Some(actors4blood.ActorError { reason: "GateError" })
+}
+
+test "the generated spec runs an actor that adds, resets and answers" {
+    provide { std.tasks.PoolTasks, actors4blood.EventSink.Discard } {
+        assert on_tally() == .Some((5, 0))
+    }
+}
+
+test "a declared handler error stops the actor under the default supervision" {
+    provide { std.tasks.PoolTasks, actors4blood.EventSink.Discard } {
+        assert stopped_after_error() == .Some(true)
+    }
+}

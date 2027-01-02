@@ -3,14 +3,11 @@ namespace actors4blood_derive_reference
 priv fn count_init() -> Result<CounterState, actors4blood.ActorError> { .Ok(CounterState { count: 0 }) }
 
 priv fn handle_live(move s: CounterState, move msg: Counter.Msg) -> Result<actors4blood.Next<CounterState>, actors4blood.ActorError> {
-    provide { Counter.Live } {
-        Counter.dispatch(mut s, move msg)
-        .Ok(.Continue { state: s })
-    }
+    provide { Counter.Live } { Counter.handle(move s, move msg) }
 }
 
 priv fn live_spec() -> actors4blood.ActorSpec<CounterState, Counter.Msg> {
-    actors4blood.ActorSpec { handle: handle_live, ..Counter.spec("counter", count_init) }
+    Counter.spec("counter", count_init, handle_live)
 }
 
 priv fn bury_handle(move s: CounterState, move msg: Counter.Msg) -> Result<actors4blood.Next<CounterState>, actors4blood.ActorError> {
@@ -19,7 +16,7 @@ priv fn bury_handle(move s: CounterState, move msg: Counter.Msg) -> Result<actor
 }
 
 priv fn buried_spec() -> actors4blood.ActorSpec<CounterState, Counter.Msg> {
-    actors4blood.ActorSpec { handle: bury_handle, ..Counter.spec("counter", count_init) }
+    Counter.spec("counter", count_init, bury_handle)
 }
 
 priv fn run_live(a: actors4blood.Activation) -> actors4blood.Outcome { a.run(live_spec()) }
@@ -89,16 +86,19 @@ test "contract DRV-5: dispatch calls the operation of the variant with the state
     }
 }
 
-test "contract DRV-6: the derive refuses a bad operation signature [pending]" {
-    assert actors4blood.Derive.stage(.Actor) == .Stub
+test "contract DRV-6: the derive refuses a name that it generates, with a reason that names the operation" {
+    let refused = actors4blood.Derive.variants(.Actor, ["add", "spec"].to_vec()).err()
+    assert refused == .Some(.Reserved { op: "spec" })
+    assert actors4blood.Derive.reason(.Reserved { op: "spec" }).contains("spec")
 }
 
-test "contract DRV-7: the generated handler gives the layer with provide [pending]" {
-    assert Counter.handle(CounterState { count: 0 }, Counter.Msg.Add { n: 1 }) is .Err(_)
+test "contract DRV-7: the generated handler needs the layer, and a stored handler gives it with provide" {
+    let next = handle_live(CounterState { count: 0 }, Counter.Msg.Add { n: 1 })
+    assert (match next { .Ok(.Continue { state }) => state.count, _ => 99 }) == 1
 }
 
 test "contract DRV-8: spec is ActorSpec.new with the generated handler and dead letter function" {
-    let spec = Counter.spec("counter", count_init)
+    let spec = Counter.spec("counter", count_init, handle_live)
     assert spec.name == "counter" && spec.capacity == 256 && spec.context == "default"
 }
 

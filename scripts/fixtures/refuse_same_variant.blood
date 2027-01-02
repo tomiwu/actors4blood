@@ -1,0 +1,9 @@
+namespace consumer
+
+pub struct Bin { n: u64 }
+
+@derive(actors4blood.Actor)
+pub service Twin {
+    fn a1b(mut state: Bin) -> ()
+    fn a_1b(mut state: Bin) -> ()
+}

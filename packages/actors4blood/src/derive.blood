@@ -1,7 +1,5 @@
 namespace actors4blood
 
-pub trait Actor { }
-
 pub trait Persistent { }
 
 @derive(Eq, Show)

@@ -24,7 +24,7 @@ PENDING_CALLS = {
         "STR-10": ["Running.cancel"], "STR-11": ["Running.cancel"], "STR-12": ["Running.wait"],
     },
     "packages/actors4blood-derive-reference": {
-        "DRV-6": ["Derive.stage"], "DRV-7": ["Counter.handle"], "DRV-12": ["Counter.Msg.encode", "Counter.Msg.decode"],
+        "DRV-12": ["Counter.Msg.encode", "Counter.Msg.decode"],
         "DRV-13": ["Counter.Msg.encode", "Counter.Msg.decode"], "DRV-17": ["Account.snapshot", "Account.restore"],
         "DRV-18": ["Account.encode_event", "Account.decode_event"],
     },
@@ -287,11 +287,34 @@ def check_fixtures(texts):
     return errors
 
 
+REFUSALS = {
+    "scripts/fixtures/refuse_not_service.blood": "Actor expects a service",
+    "scripts/fixtures/refuse_no_state.blood": "has no state parameter",
+    "scripts/fixtures/refuse_state_types.blood": "has a state type that differs",
+    "scripts/fixtures/refuse_same_variant.blood": "give the same variant",
+    "scripts/fixtures/refuse_name_collision.blood": "collides with service operation",
+}
+CONTROL = "scripts/fixtures/accept_service.blood"
+
+
+def check_refusals(texts):
+    """DRV-6: each refusal has a fixture and a control, and the consumers script runs each fixture and names the reason."""
+    script = texts.get("scripts/consumers.sh", "")
+    errors = [f"{path}: is missing" for path in [CONTROL, *REFUSALS] if path not in texts]
+    errors += [f"scripts/consumers.sh: does not run {path}" for path in [CONTROL, *REFUSALS] if Path(path).stem not in script]
+    errors += [f"scripts/consumers.sh: does not check the reason '{reason}' of {Path(path).stem}"
+               for path, reason in REFUSALS.items() if reason not in script]
+    errors += [f"{path}: is a fixture that scripts/consumers.sh does not run"
+               for path in texts if path.startswith("scripts/fixtures/") and Path(path).stem not in script]
+    return errors
+
+
 def check(texts):
     if "docs/contracts.md" not in texts:
         return ["docs/contracts.md: is missing"]
     return (check_signatures(texts) + check_adr(texts) + check_tests(texts)
-            + check_stub_markers(texts) + check_agent_undelivered(texts) + check_fixtures(texts))
+            + check_stub_markers(texts) + check_agent_undelivered(texts) + check_fixtures(texts)
+            + check_refusals(texts))
 
 
 if __name__ == "__main__":

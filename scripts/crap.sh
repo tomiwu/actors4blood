@@ -18,6 +18,8 @@ analyze() {
   cp -r "$ROOT/$dir/." "$copy"
   for other in "${MEMBERS[@]}"; do
     [ "$other" = "$dir" ] && continue
+    # bloodwork marks the derive code of the analyzed package, and a derive cannot run marked code: leave out a user of the derive.
+    [ "$dir" = packages/actors4blood ] && grep -rqF '@derive(actors4blood.' "$ROOT/$other" --include='*.blood' && continue
     cp -r "$ROOT/$other" "$copy/deps/$(basename "$other")"
     members="$members, \"deps/$(basename "$other")\""
   done

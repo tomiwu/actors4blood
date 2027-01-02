@@ -1,0 +1,11 @@
+namespace consumer
+
+pub struct Left { n: u64 }
+
+pub struct Right { n: u64 }
+
+@derive(actors4blood.Actor)
+pub service Split {
+    fn left(mut state: Left) -> ()
+    fn right(mut state: Right) -> ()
+}

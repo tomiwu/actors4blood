@@ -1,0 +1,85 @@
+namespace actors4blood
+
+@derive(Copy, Eq, Show)
+priv enum ParamMode { Read, Mut, Move }
+
+@derive(Eq, Show)
+priv struct ParamShape { name: str, ty: u64, mode: ParamMode, reply: bool }
+
+@derive(Eq, Show)
+priv struct OpShape { name: str, params: Vec<ParamShape>, unit: bool }
+
+priv fn fields_of(op: OpShape) -> Vec<ParamShape> { op.params.slice(1, op.params.len()) }
+
+priv fn reply_last_only(fields: Vec<ParamShape>) -> bool {
+    let replies = fields.count({ p => p.reply })
+    replies == 0 || (replies == 1 && fields[fields.len() - 1].reply)
+}
+
+priv fn state_fault(op: OpShape, first: ParamShape, fault: Fault) -> bool {
+    match fault {
+        .NoState => op.params.is_empty(),
+        .StateType => op.params[0].ty != first.ty,
+        .BadState => op.params[0].mode == .Move || op.params[0].reply,
+        _ => false,
+    }
+}
+
+priv fn field_fault(op: OpShape, fault: Fault) -> bool {
+    match fault {
+        .NotUnit => !op.unit,
+        .MutField => fields_of(op).any({ p => p.mode == .Mut }),
+        .ReplyPlace => !reply_last_only(fields_of(op)),
+        _ => false,
+    }
+}
+
+priv fn holds(op: OpShape, first: ParamShape, fault: Fault) -> bool { state_fault(op, first, fault) || field_fault(op, fault) }
+
+priv fn fault_of(op: OpShape, first: ParamShape) -> Option<Fault> {
+    if op.params.is_empty() { return .Some(.NoState) }
+    let all = [Fault.StateType, .BadState, .NotUnit, .MutField, .ReplyPlace]
+    all.find_index({ f => holds(op, first, f) }).map({ move i => all[i] })
+}
+
+priv fn actor_shapes(ops: Vec<OpShape>) -> Option<Refusal> {
+    if ops.is_empty() { return .Some(.NoOps) }
+    let first = if ops[0].params.is_empty() { ParamShape { name: "", ty: 0, mode: .Read, reply: false } } else { ops[0].params[0].clone() }
+    let faults = ops.map({ op => fault_of(op, first) })
+    faults.find_index({ f => f.is_some() }).and_then({ move i => faults[i].map({ move f => Refusal.Signature { op: ops[i].name.clone(), fault: f } }) })
+}
+
+priv fn state_text(fault: Fault) -> str {
+    match fault {
+        .NoState => "has no state parameter: the first parameter is the state",
+        .StateType => "has a state type that differs from the first operation",
+        _ => "takes the state by move or as a Reply: the state is read or mut",
+    }
+}
+
+priv fn fault_text(fault: Fault) -> str {
+    match fault {
+        .MutField => "has a mut parameter after the state: only the state can be mut",
+        .NotUnit => "returns a value: an operation returns ()",
+        .ReplyPlace => "has a Reply that is not the last parameter, or a second Reply",
+        _ => state_text(fault),
+    }
+}
+
+priv fn name_reason(refusal: Refusal) -> str {
+    match refusal {
+        .BadName { op } => "operation ${op} is not in lower snake case",
+        .Reserved { op } => "operation ${op} has a name that the derive generates",
+        .Missing { op } => "operation ${op} is required",
+        .SameVariant { first, second, variant } => "operations ${first} and ${second} give the same variant ${variant}",
+        _ => "",
+    }
+}
+
+pub fn Derive.reason(refusal: Refusal) -> str {
+    match refusal {
+        .NoOps => "Actor expects a service with at least one operation",
+        .Signature { op, fault } => "operation ${op} ${fault_text(fault)}",
+        _ => name_reason(refusal),
+    }
+}

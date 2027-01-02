@@ -1,0 +1,4 @@
+namespace consumer
+
+@derive(actors4blood.Actor)
+pub struct NotAService { level: u64 }

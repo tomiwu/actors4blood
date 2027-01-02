@@ -3,6 +3,7 @@ namespace actors4blood_derive_reference
 @derive(Eq, Show, std.Json)
 pub struct CounterState { count: u64 }
 
+@derive(actors4blood.Actor)
 pub service Counter {
     fn add(mut state: CounterState, n: u64) -> ()
     fn get(state: CounterState, move reply: actors4blood.Reply<u64>) -> ()
@@ -11,36 +12,6 @@ pub service Counter {
 pub layer Counter.Live: Counter {
     fn add(mut state: CounterState, n: u64) -> () { state.count = state.count + n }
     fn get(state: CounterState, move reply: actors4blood.Reply<u64>) -> () { let _ = actors4blood.Reply.send<u64>(move reply, state.count) }
-}
-
-pub linear enum Counter.Msg {
-    Add { n: u64 }
-    Get { reply: actors4blood.Reply<u64> }
-}
-
-pub fn Counter.dispatch(mut state: CounterState, move msg: Counter.Msg) -> () needs { Counter } {
-    match move msg {
-        .Add { n } => Counter.add(mut state, n),
-        .Get { reply } => Counter.get(state, move reply),
-    }
-}
-
-pub fn Counter.dead_letter(move msg: Counter.Msg) -> () {
-    match move msg {
-        .Add { n: _ } => (),
-        .Get { reply } => actors4blood.Reply.cancel<u64>(move reply),
-    }
-}
-
-pub fn Counter.handle(move s: CounterState, move msg: Counter.Msg) -> Result<actors4blood.Next<CounterState>, actors4blood.ActorError> {
-    Counter.dead_letter(move msg)
-    .Err(actors4blood.ActorError { reason: "NotImplemented" })
-}
-
-pub fn Counter.spec(
-    move name: str, init: fn() -> Result<CounterState, actors4blood.ActorError>,
-) -> actors4blood.ActorSpec<CounterState, Counter.Msg> {
-    actors4blood.ActorSpec.new<CounterState, Counter.Msg>(move name, init, Counter.handle, Counter.dead_letter)
 }
 
 priv fn stub_message() -> actors4blood.MessageError { .UnknownTag { tag: "NotImplemented" } }
