@@ -1,0 +1,74 @@
+namespace actors4blood
+
+@derive(Copy, Eq, Show)
+pub enum DeriveKind { Actor, Persistent }
+
+@derive(Copy, Eq, Show)
+pub enum DeriveStage { Stub, Done }
+
+@derive(Eq, Show)
+pub enum Refusal {
+    BadName { op: str }
+    Reserved { op: str }
+    Missing { op: str }
+    SameVariant { first: str, second: str, variant: str }
+}
+
+priv fn name_byte(b: u8) -> bool { (b >= 97 && b <= 122) || (b >= 48 && b <= 57) }
+
+priv fn segment_ok(segment: str) -> bool { segment.len() > 0 && std.text.skip_bytes(segment, 0, name_byte) == segment.len() }
+
+priv fn letter_first(op: str) -> bool { op.len() > 0 && op.byte(0) >= 97 && op.byte(0) <= 122 }
+
+priv fn capitalized(segment: str) -> str { "${std.text.upper(segment[0..1])}${segment[1..segment.len()]}" }
+
+priv fn reserved(kind: DeriveKind) -> Vec<str> {
+    match kind {
+        .Actor => ["dispatch", "handle", "spec", "dead_letter", "describe"],
+        .Persistent => ["dispatch", "replay", "snapshot", "restore", "encode_event", "decode_event", "describe", "migrate"],
+    }
+}
+
+priv fn taken(kind: DeriveKind, op: str) -> bool {
+    reserved(kind).contains(op)
+        || (kind == .Actor && (op.starts_with("tell_") || op.starts_with("try_tell_") || op.starts_with("ask_")))
+}
+
+pub fn Derive.variant(op: str) -> Result<str, Refusal> {
+    let segments = op.split("_")
+    if letter_first(op) && segments.find_index({ s => !segment_ok(s) }) is .None {
+        .Ok(std.text.join(segments.map({ s => capitalized(s) }), ""))
+    } else {
+        .Err(.BadName { op: op.clone() })
+    }
+}
+
+priv fn checked(kind: DeriveKind, op: str) -> Result<str, Refusal> {
+    if taken(kind, op) { .Err(.Reserved { op: op.clone() }) } else { Derive.variant(op) }
+}
+
+priv fn clash(ops: Vec<str>, variants: Vec<str>) -> Option<Refusal> {
+    for i in 0..variants.len() {
+        let first = variants.find_index({ v => v == variants[i] }) ?? i
+        if first != i {
+            return .Some(.SameVariant { first: ops[first].clone(), second: ops[i].clone(), variant: variants[i].clone() })
+        }
+    }
+    .None
+}
+
+priv fn commands(kind: DeriveKind, ops: Vec<str>) -> Result<Vec<str>, Refusal> {
+    if kind == .Persistent && !ops.contains("apply") { return .Err(.Missing { op: "apply" }) }
+    .Ok(ops.filter({ op => kind == .Actor || op != "apply" }))
+}
+
+pub fn Derive.variants(kind: DeriveKind, ops: Vec<str>) -> Result<Vec<str>, Refusal> {
+    let names = commands(kind, ops)?
+    let out = [checked(kind, op)? for op in names]
+    match clash(names, out) {
+        .Some(refusal) => .Err(refusal),
+        .None => .Ok(out),
+    }
+}
+
+pub fn Derive.stage(kind: DeriveKind) -> DeriveStage { .Stub }

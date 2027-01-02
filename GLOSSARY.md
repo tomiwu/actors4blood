@@ -21,6 +21,7 @@
 | Demand | The number of elements that a stream stage is ready to take. A producer sends only as many elements as the demand allows. |
 | Pump | A stage that moves data between an actor and a source: the pump of a stream sends elements, and a pump task of the net package reads a socket. |
 | Agent | An actor that runs turns: it reads an input and gives a new state, messages for other agents and an answer. |
+| Derive | A compile-time generator. `Actor` makes the protocol enum, dispatch, spec, clients and JSON of a service. `Persistent` makes commands, events, replay, snapshots and event records. |
 | Codec | The interface that turns messages into bytes and back. JSON first, protobuf later. |
 | CRAP | Change Risk Anti-Patterns score: cc² × (1 − cov)³ + cc. Every function must be below 6. |
 | GATE=github | GitHub Actions and branch protection on main are the merge gate. |

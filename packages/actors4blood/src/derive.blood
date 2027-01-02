@@ -1,0 +1,30 @@
+namespace actors4blood
+
+pub trait Actor { }
+
+pub trait Persistent { }
+
+@derive(Eq, Show)
+pub enum MessageError { Malformed { at: u64 }, UnknownTag { tag: str }, HoldsReply { tag: str } }
+
+@derive(Eq, Show)
+pub struct MigrationError { reason: str }
+
+@derive(Eq, Show)
+pub enum RecordError {
+    Malformed { at: u64 }
+    UnknownVersion { found: u64, latest: u64 }
+    Migration { from: u64, error: MigrationError }
+}
+
+@derive(Copy, Eq, Show)
+pub enum OperationKind { Tell, Ask, Command }
+
+@derive(Eq, Show)
+pub struct OperationInfo { name: str, variant: str, kind: OperationKind }
+
+@derive(Eq, Show)
+pub struct ActorDescription { actor: str, operations: Vec<OperationInfo>, events: Vec<str>, schema: u64 }
+
+@derive(Copy, Eq, Show)
+pub enum RecordKind { Snapshot, Event }

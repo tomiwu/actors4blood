@@ -1,0 +1,201 @@
+namespace actors4blood_derive_reference
+
+priv fn count_init() -> Result<CounterState, actors4blood.ActorError> { .Ok(CounterState { count: 0 }) }
+
+priv fn handle_live(move s: CounterState, move msg: Counter.Msg) -> Result<actors4blood.Next<CounterState>, actors4blood.ActorError> {
+    provide { Counter.Live } {
+        Counter.dispatch(mut s, move msg)
+        .Ok(.Continue { state: s })
+    }
+}
+
+priv fn live_spec() -> actors4blood.ActorSpec<CounterState, Counter.Msg> {
+    actors4blood.ActorSpec { handle: handle_live, ..Counter.spec("counter", count_init) }
+}
+
+priv fn bury_handle(move s: CounterState, move msg: Counter.Msg) -> Result<actors4blood.Next<CounterState>, actors4blood.ActorError> {
+    Counter.dead_letter(move msg)
+    .Ok(.Continue { state: s })
+}
+
+priv fn buried_spec() -> actors4blood.ActorSpec<CounterState, Counter.Msg> {
+    actors4blood.ActorSpec { handle: bury_handle, ..Counter.spec("counter", count_init) }
+}
+
+priv fn run_live(a: actors4blood.Activation) -> actors4blood.Outcome { a.run(live_spec()) }
+
+priv fn run_buried(a: actors4blood.Activation) -> actors4blood.Outcome { a.run(buried_spec()) }
+
+priv fn live(mut r: actors4blood.Roster) -> () { r.add("counter", run_live) }
+
+priv fn buried(mut r: actors4blood.Roster) -> () { r.add("counter", run_buried) }
+
+priv fn on_actor<R>(
+    fill: (mut actors4blood.Roster) -> (), make: fn() -> actors4blood.ActorSpec<CounterState, Counter.Msg>,
+    visit: actors4blood.Ref<Counter.Msg> -> R,
+) -> Option<R> needs { std.tasks.Tasks, actors4blood.EventSink } {
+    let run = try actors4blood.System.run(actors4blood.SystemConfig.standard(1, 1), fill) { mut sys =>
+        match try actors4blood.System.spawn(mut sys, make()) { .Ok(r) => Option.Some(visit(r)), .Err(_) => Option.None }
+    }
+    match run {
+        .Ok((found, _)) => found,
+        .Err(_) => .None,
+    }
+}
+
+priv fn abandoned(r: actors4blood.Ref<Counter.Msg>) -> Option<actors4blood.AskError> needs { std.tasks.Tasks } {
+    match move Counter.ask_get(r, 5000) {
+        .Ok(_) => .None,
+        .Err(.NotSent { msg, reason: _ }) => {
+            Counter.dead_letter(move msg)
+            .None
+        },
+        .Err(.Unanswered { error }) => .Some(error),
+    }
+}
+
+priv fn stopped_ref() -> Option<actors4blood.Ref<Counter.Msg>> needs { std.tasks.Tasks, actors4blood.EventSink } {
+    on_actor(live, live_spec, { r => r })
+}
+
+priv fn refused(move sent: Result<(), actors4blood.Rejected<Counter.Msg>>) -> bool {
+    match move sent {
+        .Ok(_) => false,
+        .Err(r) => {
+            let actors4blood.Rejected { msg, reason: _ } = move r
+            Counter.dead_letter(move msg)
+            true
+        },
+    }
+}
+
+priv fn added_then_read(r: actors4blood.Ref<Counter.Msg>) -> Option<u64> needs { std.tasks.Tasks } {
+    if refused(Counter.tell_add(r, 4, 5000)) || refused(Counter.try_tell_add(r, 3)) { return .None }
+    match move Counter.ask_get(r, 5000) {
+        .Ok(total) => .Some(total),
+        .Err(.NotSent { msg, reason: _ }) => {
+            Counter.dead_letter(move msg)
+            .None
+        },
+        .Err(.Unanswered { error: _ }) => .None,
+    }
+}
+
+test "contract DRV-5: dispatch calls the operation of the variant with the state and the fields" {
+    provide { Counter.Live } {
+        let state = CounterState { count: 1 }
+        Counter.dispatch(mut state, move Counter.Msg.Add { n: 4 })
+        assert state.count == 5
+    }
+}
+
+test "contract DRV-6: the derive refuses a bad operation signature [pending]" {
+    assert actors4blood.Derive.stage(.Actor) == .Stub
+}
+
+test "contract DRV-7: the generated handler gives the layer with provide [pending]" {
+    assert Counter.handle(CounterState { count: 0 }, Counter.Msg.Add { n: 1 }) is .Err(_)
+}
+
+test "contract DRV-8: spec is ActorSpec.new with the generated handler and dead letter function" {
+    let spec = Counter.spec("counter", count_init)
+    assert spec.name == "counter" && spec.capacity == 256 && spec.context == "default"
+}
+
+test "contract DRV-9: dead_letter cancels each Reply and drops the other variants" {
+    provide { std.tasks.PoolTasks, actors4blood.EventSink.Discard } {
+        assert on_actor(buried, buried_spec, { r => abandoned(r) }) == .Some(.Some(.Abandoned))
+    }
+}
+
+test "contract DRV-10: dispatch moves a linear message, so a second use does not compile" {
+    provide { Counter.Live } {
+        let state = CounterState { count: 0 }
+        Counter.dispatch(mut state, move Counter.Msg.Add { n: 2 })
+        assert state.count == 2
+    }
+}
+
+test "contract DRV-11: a typed client sends one variant, and a refused message comes back" {
+    provide { std.tasks.PoolTasks, actors4blood.EventSink.Discard } {
+        match stopped_ref() {
+            .Some(gone) => {
+                assert refused(Counter.try_tell_add(gone, 1)) && refused(Counter.tell_add(gone, 1, 0))
+                assert abandoned(gone) == .None
+            },
+            .None => { assert false },
+        }
+    }
+}
+
+priv fn encode_error(move msg: Counter.Msg) -> Option<actors4blood.MessageError> {
+    let error = Counter.Msg.encode(msg).err()
+    Counter.dead_letter(move msg)
+    error
+}
+
+priv fn decode_error(text: str) -> Option<actors4blood.MessageError> {
+    match move Counter.Msg.decode(text) {
+        .Ok(msg) => {
+            Counter.dead_letter(move msg)
+            .None
+        },
+        .Err(error) => .Some(error),
+    }
+}
+
+test "contract DRV-12: JSON of a message uses the std.Json enum format [pending]" {
+    assert encode_error(Counter.Msg.Add { n: 4 }) == .Some(.UnknownTag { tag: "NotImplemented" })
+    assert decode_error("{\"Add\":{\"n\":4}}") == .Some(.UnknownTag { tag: "NotImplemented" })
+}
+
+test "contract DRV-13: a variant with a Reply has no JSON [pending]" {
+    assert encode_error(Counter.Msg.Add { n: 4 }) == .Some(.UnknownTag { tag: "NotImplemented" })
+    assert decode_error("{\"Get\":{}}") == .Some(.UnknownTag { tag: "NotImplemented" })
+}
+
+priv fn decided(state: AccountState, move cmd: Account.Cmd) -> Option<Vec<Account.Event>> needs { Account } {
+    (try Account.dispatch(state, move cmd)).ok()
+}
+
+test "contract DRV-14: a command reads the state and returns events" {
+    provide { Account.Live } {
+        let state = AccountState { balance: 10 }
+        assert decided(state, Account.Cmd.Deposit { amount: 5 }) == .Some([Account.Event.Deposit { amount: 5 }])
+        assert state.balance == 10
+    }
+}
+
+test "contract DRV-15: a command that fails returns a declared error and no events" {
+    provide { Account.Live } {
+        let state = AccountState { balance: 1 }
+        assert decided(state, Account.Cmd.Withdraw { amount: 5 }) == .None
+        assert (try Account.dispatch(state, move Account.Cmd.Withdraw { amount: 5 })).err() == .Some(.Overdrawn { balance: 1, amount: 5 })
+    }
+}
+
+test "contract DRV-16: replay applies only events, in order" {
+    provide { Account.Live } {
+        let events = [Account.Event.Deposit { amount: 10 }, Account.Event.Withdraw { amount: 4 }].to_vec()
+        assert Account.replay(AccountState { balance: 0 }, move events) == AccountState { balance: 6 }
+    }
+}
+
+test "contract DRV-17: a snapshot is a JSON record with a schema version [pending]" {
+    assert Account.snapshot(AccountState { balance: 1 }) == ""
+    assert Account.restore("") is .Err(.Migration { from: 0, error: _ })
+}
+
+test "contract DRV-18: an event record has a version, and migration runs step by step [pending]" {
+    assert Account.encode_event(Account.Event.Deposit { amount: 1 }) == ""
+    assert Account.decode_event("") is .Err(.Migration { from: 0, error: _ })
+}
+
+test "contract DRV-19: a description holds names only" {
+    let counter = Counter.describe()
+    assert counter.operations.map({ o => o.variant.clone() }) == ["Add", "Get"]
+    assert counter.operations.map({ o => o.kind }) == [actors4blood.OperationKind.Tell, .Ask]
+    let account = Account.describe()
+    assert account.events == ["Deposit", "Withdraw"] && account.schema == 1
+    assert account.operations.map({ o => o.kind }) == [actors4blood.OperationKind.Command, .Command]
+}

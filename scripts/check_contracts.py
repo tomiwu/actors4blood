@@ -2,10 +2,11 @@
 """Contract checks: docs/contracts.md must list every public signature, and a signature change needs a new ADR."""
 import hashlib
 import re
+from pathlib import Path
 
 PACKAGES = [
     "packages/actors4blood", "packages/actors4blood-testkit", "packages/actors4blood-streams",
-    "packages/actors4blood-net", "packages/actors4blood-agents", "bench",
+    "packages/actors4blood-net", "packages/actors4blood-agents", "packages/actors4blood-derive-reference", "bench",
 ]
 SIGNATURE_LOCK = re.compile(r"^Signature set: ([0-9a-f]{64})$", re.M)
 ADR = re.compile(r"docs/adr/(\d{4})-[\w-]+\.md")
@@ -21,6 +22,11 @@ PENDING_CALLS = {
     "packages/actors4blood-streams": {
         "STR-2": ["Stream.run"], "STR-3": ["Stream.run"], "STR-8": ["Running.wait"], "STR-9": ["Running.wait"],
         "STR-10": ["Running.cancel"], "STR-11": ["Running.cancel"], "STR-12": ["Running.wait"],
+    },
+    "packages/actors4blood-derive-reference": {
+        "DRV-6": ["Derive.stage"], "DRV-7": ["Counter.handle"], "DRV-12": ["Counter.Msg.encode", "Counter.Msg.decode"],
+        "DRV-13": ["Counter.Msg.encode", "Counter.Msg.decode"], "DRV-17": ["Account.snapshot", "Account.restore"],
+        "DRV-18": ["Account.encode_event", "Account.decode_event"],
     },
     "packages/actors4blood-net": {
         "NET-1": ["Framing.encode"], "NET-2": ["FrameDecoder.feed"], "NET-3": ["FrameDecoder.feed"],
@@ -229,6 +235,8 @@ def pending_api_errors(package, files):
         body = expanded(text, chunk)
         errors += [f"{package}: pending contract {m.group(1)} must call {name}"
                    for name in calls.get(m.group(1), []) if name not in body]
+        if m.group(1) == "DRV-13" and "Get" not in body:
+            errors.append(f"{package}: pending contract DRV-13 must use the Get variant or tag")
     return errors
 
 
@@ -259,11 +267,31 @@ def check_agent_undelivered(texts):
     return errors
 
 
+FIXTURES = {"scripts/fixtures/reuse_message.blood": "use_after_move", "scripts/fixtures/move_message_once.blood": None}
+
+
+def check_fixtures(texts):
+    """DRV-10: the compile-failure fixture and its control must exist, and the consumers script must run them and name the error."""
+    script = texts.get("scripts/consumers.sh", "")
+    doc = texts.get("docs/contracts.md", "")
+    errors = [f"{path}: is missing" for path in FIXTURES if path not in texts]
+    errors += [f"scripts/consumers.sh: does not run {path}" for path in FIXTURES if Path(path).name not in script]
+    errors += [f"scripts/consumers.sh: does not check the error {code}" for code in FIXTURES.values() if code and code not in script]
+    errors += ["docs/contracts.md: DRV-10 must name the compiler error use_after_move"
+               for code in FIXTURES.values() if code and code not in doc]
+    errors += ["docs/contracts.md: DRV-10 names moved_value, but Blood reports use_after_move"] if "moved_value" in doc else []
+    reuse = texts.get("scripts/fixtures/reuse_message.blood", "")
+    errors += ["scripts/fixtures/reuse_message.blood: must move the same message into dispatch twice"] if reuse.count("dispatch") < 2 else []
+    once = texts.get("scripts/fixtures/move_message_once.blood", "")
+    errors += ["scripts/fixtures/move_message_once.blood: must move the message into dispatch once"] if once.count("dispatch") != 1 else []
+    return errors
+
+
 def check(texts):
     if "docs/contracts.md" not in texts:
         return ["docs/contracts.md: is missing"]
     return (check_signatures(texts) + check_adr(texts) + check_tests(texts)
-            + check_stub_markers(texts) + check_agent_undelivered(texts))
+            + check_stub_markers(texts) + check_agent_undelivered(texts) + check_fixtures(texts))
 
 
 if __name__ == "__main__":
