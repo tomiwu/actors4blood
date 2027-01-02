@@ -190,6 +190,108 @@ SOURCE
   echo "consumer ok: a wait result matches Pending and Done"
 }
 
+# DRV-12 and DRV-13: a project outside the workspace uses the generated codec with Ref.tell and Ref.ask.
+consume_codec() {
+  local app="$tmp/consumer-codec" source="file://$repo"
+  mkdir -p "$app/src"
+  cat > "$app/package.blood" <<MANIFEST
+Package {
+    name: "consumer"
+    src: "src"
+    entry: "consumer.main"
+    toolchain: "0.0.30"
+    caps: [.Stdio, .Scheduler]
+    deps: [Dep { name: "actors4blood", source: .Git { url: "$source", rev: "$rev", path: "packages/actors4blood" }, caps: [.Scheduler] }]
+}
+MANIFEST
+  cat > "$app/src/main.blood" <<'SOURCE'
+namespace consumer
+
+pub struct Gauge { level: u64 }
+
+@derive(actors4blood.Actor)
+pub service Tank {
+    fn fill(mut state: Gauge, by: u64) -> ()
+    fn level(state: Gauge, move reply: actors4blood.Reply<u64>) -> ()
+}
+
+layer Tank.Live: Tank {
+    fn fill(mut state: Gauge, by: u64) -> () { state.level = state.level + by }
+    fn level(state: Gauge, move reply: actors4blood.Reply<u64>) -> () { let _ = actors4blood.Reply.send<u64>(move reply, state.level) }
+}
+
+priv fn init() -> Result<Gauge, actors4blood.ActorError> { .Ok(Gauge { level: 0 }) }
+
+priv fn handle(move s: Gauge, move msg: Tank.Msg) -> Result<actors4blood.Next<Gauge>, actors4blood.ActorError> {
+    provide { Tank.Live } { Tank.handle(move s, move msg) }
+}
+
+priv fn run_tank(a: actors4blood.Activation) -> actors4blood.Outcome { a.run(Tank.spec("tank", init, handle)) }
+
+priv fn roster(mut r: actors4blood.Roster) -> () { r.add("tank", run_tank) }
+
+priv fn filled(r: actors4blood.Ref<Tank.Msg>, text: str) -> bool {
+    match move Tank.Msg.decode(text) {
+        .Ok(msg) => match move actors4blood.Ref.tell<Tank.Msg>(r, move msg, 5000) {
+            .Ok(_) => true,
+            .Err(rejected) => {
+                let actors4blood.Rejected { msg: lost, reason: _ } = move rejected
+                Tank.dead_letter(move lost)
+                false
+            },
+        },
+        .Err(_) => false,
+    }
+}
+
+priv fn holds_level(text: str) -> bool {
+    match move Tank.Msg.decode(text) {
+        .Ok(msg) => {
+            Tank.dead_letter(move msg)
+            false
+        },
+        .Err(error) => error == .HoldsReply { tag: "Level" },
+    }
+}
+
+priv fn level(r: actors4blood.Ref<Tank.Msg>) -> Option<u64> needs { std.tasks.Tasks } {
+    match move actors4blood.Ref.ask<Tank.Msg, u64>(r, { move reply => Tank.Msg.Level { reply } }, 5000) {
+        .Ok(n) => .Some(n),
+        .Err(.NotSent { msg, reason: _ }) => {
+            Tank.dead_letter(move msg)
+            .None
+        },
+        .Err(.Unanswered { error: _ }) => .None,
+    }
+}
+
+priv fn line(r: actors4blood.Ref<Tank.Msg>) -> str needs { std.tasks.Tasks } {
+    let fill = Tank.Msg.Fill { by: 4 }
+    let text = Tank.Msg.encode(fill).ok() ?? "none"
+    Tank.dead_letter(move fill)
+    if !filled(r, text) || !filled(r, "{\"Fill\":{\"by\":3}}") || !holds_level("\"Level\"") { return "failed" }
+    "${text} ${level(r) ?? 0}"
+}
+
+priv fn body(mut sys: actors4blood.System) -> str needs { std.tasks.Tasks, actors4blood.EventSink } {
+    match try actors4blood.System.spawn(mut sys, Tank.spec("tank", init, handle)) {
+        .Ok(r) => line(r),
+        .Err(_) => "not started",
+    }
+}
+
+pub fn main() fails { std.sys.IoError } {
+    provide { std.sys.Host, std.tasks.PoolTasks, actors4blood.EventSink.Discard } {
+        let (text, _) = actors4blood.System.run(actors4blood.SystemConfig.standard(1, 1), roster, body) ?? return
+        std.sys.Stdio.write_out("${text}\n")?
+    }
+}
+SOURCE
+  (cd "$app" && blood pkg lock >/dev/null && blood check && blood build consumer.main -o "$app/consumer")
+  [ "$("$app/consumer")" = '{"Fill":{"by":4}} 7' ] || { echo "the codec consumer printed a wrong answer" >&2; exit 1; }
+  echo "consumer ok: the generated codec works with Ref.tell and Ref.ask"
+}
+
 # DRV-10: a function that moves a linear generated message twice must not compile. The control moves it once.
 refuse_reuse() {
   local app="$tmp/consumer-actors4blood_derive_reference"
@@ -224,6 +326,7 @@ done
 [ "$count" -gt 0 ] || { echo "no package found" >&2; exit 1; }
 consume_probe
 consume_wait
+consume_codec
 refuse_lost Reply "send(move h, 1u64)"
 refuse_lost Shared "release(move h)"
 refuse_lost Chunked "release(move h)"

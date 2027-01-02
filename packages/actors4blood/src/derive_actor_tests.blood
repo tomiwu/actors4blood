@@ -39,13 +39,17 @@ priv fn schema(move shape: std.meta.DefShape) -> std.meta.Schema {
         bare_def("ActorError", "actors4blood.ActorError"), bare_def("ActorSpec", "actors4blood.ActorSpec"),
         bare_def("new", "actors4blood.ActorSpec.new"), bare_def("Boom", "t.Boom"),
         def_of("Jam", "t.Jam", .Enum { linear: false, variants }),
+        bare_def("MessageError", "actors4blood.MessageError"), bare_def("MessageWire", "actors4blood.MessageWire"),
+        bare_def("open", "actors4blood.MessageWire.open"), bare_def("field", "actors4blood.MessageWire.field"),
+        bare_def("entry", "actors4blood.MessageWire.entry"), bare_def("encode", "actors4blood.MessageWire.encode"),
+        bare_def("unknown", "actors4blood.MessageWire.unknown"), bare_def("unit", "actors4blood.MessageWire.unit"),
     ].to_vec()
     let types = [
         std.meta.TyNode.Unit, .Named { def: std.meta.Def { id: 1 }, args: [] }, .Scalar { kind: .U64 },
         .Named { def: std.meta.Def { id: 2 }, args: [std.meta.Ty { id: 2 }].to_vec() },
     ].to_vec()
-    let uses = [2u64, 3, 4, 5, 6, 7, 8].map({ i => std.meta.Def { id: i } })
-    std.meta.Schema { target: std.meta.Def { id: 0 }, trait_def: std.meta.Def { id: 11 }, defs, types, implemented: [], uses }
+    let uses = [2u64, 3, 4, 5, 6, 7, 8, 11, 12, 13, 14, 15, 16, 17, 18].map({ i => std.meta.Def { id: i } })
+    std.meta.Schema { target: std.meta.Def { id: 0 }, trait_def: std.meta.Def { id: 19 }, defs, types, implemented: [], uses }
 }
 
 priv fn items_of(move shape: std.meta.DefShape) -> Vec<std.meta.Item> {
@@ -70,10 +74,10 @@ priv fn fn_names(items: Vec<std.meta.Item>) -> Vec<str> {
     items.map({ i => match i { .Fn { name, .. } => name.clone(), .Type { name, .. } => name.clone(), _ => "" } })
 }
 
-priv fn has_try(move shape: std.meta.DefShape) -> bool {
+priv fn try_count(move shape: std.meta.DefShape) -> u64 {
     match try derive_actor(schema(move shape)) {
-        .Ok(.Items { types: _, pats: _, exprs, items: _ }) => exprs.any({ e => match e { .Try { .. } => true, _ => false } }),
-        _ => false,
+        .Ok(.Items { types: _, pats: _, exprs, items: _ }) => exprs.count({ e => match e { .Try { .. } => true, _ => false } }),
+        _ => 0,
     }
 }
 
@@ -84,9 +88,9 @@ priv fn has_or_pattern(move shape: std.meta.DefShape) -> bool {
     }
 }
 
-test "the deriver writes the protocol, dispatch, dead letter, handle and spec in this order" {
+test "the deriver writes the protocol, dispatch, dead letter, handle, spec, encode and decode in this order" {
     let items = items_of(counter_shape())
-    assert fn_names(items) == ["Counter.Msg", "Counter.dispatch", "Counter.dead_letter", "Counter.handle", "Counter.spec"]
+    assert fn_names(items) == ["Counter.Msg", "Counter.dispatch", "Counter.dead_letter", "Counter.handle", "Counter.spec", "Counter.Msg.encode", "Counter.Msg.decode"]
 }
 
 test "a protocol with a Reply is linear, and one without is not" {
@@ -95,8 +99,7 @@ test "a protocol with a Reply is linear, and one without is not" {
 }
 
 test "a declared error gives a try in handle, and an enum error gives an or pattern" {
-    assert has_try(boomer_shape()) && has_or_pattern(boomer_shape())
-    assert !has_try(adder_shape())
+    assert try_count(boomer_shape()) == try_count(adder_shape()) + 1 && has_or_pattern(boomer_shape())
 }
 
 test "a target that is not a service is refused with a reason" {

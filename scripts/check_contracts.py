@@ -24,8 +24,7 @@ PENDING_CALLS = {
         "STR-10": ["Running.cancel"], "STR-11": ["Running.cancel"], "STR-12": ["Running.wait"],
     },
     "packages/actors4blood-derive-reference": {
-        "DRV-12": ["Counter.Msg.encode", "Counter.Msg.decode"],
-        "DRV-13": ["Counter.Msg.encode", "Counter.Msg.decode"], "DRV-17": ["Account.snapshot", "Account.restore"],
+        "DRV-17": ["Account.snapshot", "Account.restore"],
         "DRV-18": ["Account.encode_event", "Account.decode_event"],
     },
     "packages/actors4blood-net": {
@@ -235,8 +234,6 @@ def pending_api_errors(package, files):
         body = expanded(text, chunk)
         errors += [f"{package}: pending contract {m.group(1)} must call {name}"
                    for name in calls.get(m.group(1), []) if name not in body]
-        if m.group(1) == "DRV-13" and "Get" not in body:
-            errors.append(f"{package}: pending contract DRV-13 must use the Get variant or tag")
     return errors
 
 

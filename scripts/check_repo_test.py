@@ -388,20 +388,10 @@ class FixturesTest(unittest.TestCase):
 
     def test_a_pending_derive_test_must_call_the_stub_of_its_rule(self):
         pkg = "packages/actors4blood-derive-reference"
-        bad = {f"{pkg}/src/x_contract_tests.blood": 'test "contract DRV-12: rule [pending]" { assert true }\n'}
+        bad = {f"{pkg}/src/x_contract_tests.blood": 'test "contract DRV-17: rule [pending]" { assert true }\n'}
         self.assertEqual(len(k.pending_api_errors(pkg, bad)), 2)
         good = {f"{pkg}/src/x_contract_tests.blood":
-                'test "contract DRV-12: rule [pending]" { assert Counter.Msg.encode(1) and Counter.Msg.decode(2) }\n'}
-        self.assertEqual(k.pending_api_errors(pkg, good), [])
-
-    def test_a_pending_drv13_test_must_decode_the_get_tag(self):
-        pkg = "packages/actors4blood-derive-reference"
-        add_only = {f"{pkg}/src/x_contract_tests.blood":
-                    'test "contract DRV-13: rule [pending]" { assert Counter.Msg.encode(Counter.Msg.Add { n: 4 }) }\n'}
-        self.assertTrue(k.pending_api_errors(pkg, add_only))
-        good = {f"{pkg}/src/x_contract_tests.blood":
-                'test "contract DRV-13: rule [pending]" { '
-                'assert Counter.Msg.encode(1) and Counter.Msg.decode("{\\"Get\\":{}}") }\n'}
+                'test "contract DRV-17: rule [pending]" { assert Account.snapshot(1) and Account.restore(2) }\n'}
         self.assertEqual(k.pending_api_errors(pkg, good), [])
 
 
