@@ -1,0 +1,209 @@
+namespace actors4blood
+
+@deriver(derive_actor, outputs: ["enum {T}.Msg", "fn {T}.dispatch", "fn {T}.dead_letter", "fn {T}.handle", "fn {T}.spec"],
+    uses: [std.Result, actors4blood.Reply, actors4blood.Reply.cancel, actors4blood.Next, actors4blood.ActorError, actors4blood.ActorSpec, actors4blood.ActorSpec.new])
+pub trait Actor { }
+
+priv fn refuse(reason: str) -> std.meta.Refused { std.meta.Refused { field: "", reason: reason.clone() } }
+
+priv fn message_params(op: std.meta.OpSig) -> Vec<std.meta.ParamSig> { op.sig.params.filter({ p => p.name != op.sig.params[0].name }) }
+
+priv fn message_fields(op: std.meta.OpSig) -> Vec<std.meta.Field> {
+    message_params(op).map({ p => std.meta.Field { name: p.name.clone(), ty: p.ty, born: "", attrs: [], refined: p.refined.clone() } })
+}
+
+priv fn variant_name(op: std.meta.OpSig) -> str { Derive.variant(op.sig.name).ok() ?? "" }
+
+priv fn msg_variant(op: std.meta.OpSig) -> std.meta.Variant {
+    std.meta.Variant { name: variant_name(op), fields: message_fields(op), attrs: [], doc: "", positional: false, private: false }
+}
+
+priv fn arg_name(op: std.meta.OpSig, p: std.meta.ParamSig) -> str { if p.name == op.sig.params[0].name { "state" } else { p.name.clone() } }
+
+priv fn call_args(mut b: std.meta.Builder, op: std.meta.OpSig) -> Vec<std.meta.CallArg> {
+    op.sig.params.map({ p => std.meta.CallArg { convention: p.convention, value: std.meta.local(mut b, arg_name(op, p)) } })
+}
+
+priv fn propagated(mut b: std.meta.Builder, call: std.meta.Expr, fails: bool) -> std.meta.Expr {
+    if fails { std.meta.push_expr(mut b, .Propagate { value: call }) } else { call }
+}
+
+priv fn dispatch_arm(mut b: std.meta.Builder, msg_def: std.meta.Def, s: std.meta.Schema, op: std.meta.OpSig) -> std.meta.MatchArm {
+    let pat = std.meta.variant_bind_pat(mut b, msg_def, variant_name(op), "", message_fields(op))
+    let call = std.meta.push_expr(mut b, .Call { callee: s.target, has_member: true, member: op.sig.name.clone(), type_args: [], args: call_args(mut b, op) })
+    std.meta.arm(mut b, pat, propagated(mut b, call, !op.sig.fails.is_empty()))
+}
+
+priv fn dispatch_item(mut b: std.meta.Builder, s: std.meta.Schema, ops: Vec<std.meta.OpSig>) -> std.meta.Item {
+    let msg_def = std.meta.emitted_def(0)
+    let arms = ops.map({ op => dispatch_arm(mut b, msg_def, s, op) })
+    let body = std.meta.match_expr(mut b, std.meta.param(mut b, 1), arms)
+    .Fn {
+        name: "${std.meta.def_info(s, s.target).name}.dispatch",
+        params: [
+            std.meta.ParamSig { name: "state", ty: ops[0].sig.params[0].ty, convention: .Inout, attrs: [], refined: .None },
+            std.meta.ParamSig { name: "msg", ty: std.meta.push_ty(mut b, .Emitted { item: 0 }), convention: .Move, attrs: [], refined: .None },
+        ],
+        return_type: ops[0].sig.return_type,
+        needs: [std.meta.named_ty(mut b, s.target)],
+        overflow: .Default,
+        body,
+    }
+}
+
+priv fn reply_ty(s: std.meta.Schema, ty: std.meta.Ty) -> bool {
+    match std.meta.ty_node(s, ty) {
+        .Named { def, args: _ } => std.meta.def_info(s, def).path == "actors4blood.Reply",
+        _ => false,
+    }
+}
+
+priv fn has_reply(s: std.meta.Schema, op: std.meta.OpSig) -> bool { message_params(op).any({ p => reply_ty(s, p.ty) }) }
+
+priv fn dead_arm(mut b: std.meta.Builder, s: std.meta.Schema, op: std.meta.OpSig) -> std.meta.MatchArm fails { std.meta.Refused } {
+    let replies = message_fields(op).filter({ f => reply_ty(s, f.ty) })
+    let pat = std.meta.variant_bind_pat(mut b, std.meta.emitted_def(0), variant_name(op), "", replies)
+    let cancel = std.meta.declared_use(s, "actors4blood.Reply.cancel")?
+    let calls = replies.map({ f => std.meta.push_expr(mut b, .Call { callee: cancel, has_member: false, member: "", type_args: [], args: [std.meta.CallArg { convention: .Move, value: std.meta.local(mut b, f.name.clone()) }] }) })
+    std.meta.arm(mut b, pat, std.meta.block_stmts(mut b, calls))
+}
+
+priv fn dead_letter_item(mut b: std.meta.Builder, s: std.meta.Schema, ops: Vec<std.meta.OpSig>) -> std.meta.Item fails { std.meta.Refused } {
+    let arms = [dead_arm(mut b, s, op)? for op in ops]
+    .Fn {
+        name: "${std.meta.def_info(s, s.target).name}.dead_letter",
+        params: [std.meta.ParamSig { name: "msg", ty: std.meta.push_ty(mut b, .Emitted { item: 0 }), convention: .Move, attrs: [], refined: .None }],
+        return_type: std.meta.push_ty(mut b, .Unit),
+        needs: [],
+        overflow: .Default,
+        body: std.meta.match_expr(mut b, std.meta.param(mut b, 0), arms),
+    }
+}
+
+priv fn used_ty(mut b: std.meta.Builder, s: std.meta.Schema, path: str, move args: Vec<std.meta.Ty>) -> std.meta.Ty fails { std.meta.Refused } {
+    std.meta.push_ty(mut b, .Named { def: std.meta.declared_use(s, path)?, args })
+}
+
+priv fn next_result(mut b: std.meta.Builder, s: std.meta.Schema, state: std.meta.Ty) -> std.meta.Ty fails { std.meta.Refused } {
+    let next = used_ty(mut b, s, "actors4blood.Next", [state])?
+    let error = used_ty(mut b, s, "actors4blood.ActorError", [])?
+    used_ty(mut b, s, "std.Result", [next, error])?
+}
+
+priv fn variant_call(mut b: std.meta.Builder, s: std.meta.Schema, path: str, variant: str, value: std.meta.Expr) -> std.meta.Expr fails { std.meta.Refused } {
+    std.meta.positional_variant(mut b, std.meta.declared_use(s, path)?, variant, [std.meta.FieldInit { name: "0", value }])
+}
+
+priv fn failing_defs(ops: Vec<std.meta.OpSig>) -> Vec<std.meta.Def> {
+    let all: Vec<std.meta.Def> = []
+    for op in ops { for d in op.sig.fails { if !all.any({ x => x.id == d.id }) { all.push(d) } } }
+    all
+}
+
+priv fn error_pat(mut b: std.meta.Builder, s: std.meta.Schema, def: std.meta.Def) -> std.meta.Pat {
+    match std.meta.def_info(s, def).shape {
+        .Enum { linear: _, variants } => {
+            let alts = variants.map({ v => std.meta.push_pat(mut b, .Variant { ty: def, variant: v.name.clone(), fields: [] }) })
+            std.meta.push_pat(mut b, .Or { alts })
+        },
+        _ => std.meta.push_pat(mut b, .Struct { ty: def, fields: [] }),
+    }
+}
+
+priv fn error_arm(mut b: std.meta.Builder, s: std.meta.Schema, def: std.meta.Def) -> std.meta.MatchArm fails { std.meta.Refused } {
+    let pat = error_pat(mut b, s, def)
+    let reason = std.meta.str_lit(mut b, std.meta.def_info(s, def).name)
+    let error = std.meta.push_expr(mut b, .StructInit { ty: std.meta.declared_use(s, "actors4blood.ActorError")?, type_args: [], fields: [std.meta.FieldInit { name: "reason", value: reason }] })
+    std.meta.arm(mut b, pat, variant_call(mut b, s, "std.Result", "Err", error)?)
+}
+
+priv fn handle_body(mut b: std.meta.Builder, s: std.meta.Schema, ops: Vec<std.meta.OpSig>) -> std.meta.Expr fails { std.meta.Refused } {
+    let dispatch = std.meta.push_expr(mut b, .Call { callee: std.meta.emitted_def(1), has_member: false, member: "", type_args: [], args: [
+        std.meta.CallArg { convention: .Inout, value: std.meta.local(mut b, "state") },
+        std.meta.CallArg { convention: .Move, value: std.meta.param(mut b, 1) },
+    ] })
+    let next = std.meta.push_expr(mut b, .EnumInit { ty: std.meta.declared_use(s, "actors4blood.Next")?, type_args: [], variant: "Continue", fields: [std.meta.FieldInit { name: "state", value: std.meta.local(mut b, "state") }] })
+    let arms = [error_arm(mut b, s, d)? for d in failing_defs(ops)]
+    let step = std.meta.block_tail(mut b, [propagated(mut b, dispatch, !arms.is_empty())], variant_call(mut b, s, "std.Result", "Ok", next)?)
+    if arms.is_empty() { step } else { std.meta.push_expr(mut b, .Try { body: step, arms, pass_on: false }) }
+}
+
+priv fn handle_item(mut b: std.meta.Builder, s: std.meta.Schema, ops: Vec<std.meta.OpSig>) -> std.meta.Item fails { std.meta.Refused } {
+    let state_ty = ops[0].sig.params[0].ty
+    .Fn {
+        name: "${std.meta.def_info(s, s.target).name}.handle",
+        params: [
+            std.meta.ParamSig { name: "state", ty: state_ty, convention: .Move, attrs: [], refined: .None },
+            std.meta.ParamSig { name: "msg", ty: std.meta.push_ty(mut b, .Emitted { item: 0 }), convention: .Move, attrs: [], refined: .None },
+        ],
+        return_type: next_result(mut b, s, state_ty)?,
+        needs: [std.meta.named_ty(mut b, s.target)],
+        overflow: .Default,
+        body: handle_body(mut b, s, ops)?,
+    }
+}
+
+priv fn fn_ty(mut b: std.meta.Builder, move params: Vec<std.meta.Binder>, ret: std.meta.Ty) -> std.meta.Ty {
+    std.meta.push_ty(mut b, .Fn { ty: std.meta.FnType { from: std.meta.FromClause { rows: [] }, params, ret } })
+}
+
+priv fn read_param(mut b: std.meta.Builder, name: str, ty: std.meta.Ty, index: u32) -> std.meta.CallArg {
+    std.meta.CallArg { convention: .Read, value: std.meta.param(mut b, index) }
+}
+
+priv fn spec_item(mut b: std.meta.Builder, s: std.meta.Schema, ops: Vec<std.meta.OpSig>) -> std.meta.Item fails { std.meta.Refused } {
+    let state_ty = ops[0].sig.params[0].ty
+    let msg_ty = std.meta.push_ty(mut b, .Emitted { item: 0 })
+    let error = used_ty(mut b, s, "actors4blood.ActorError", [])?
+    let ok_state = used_ty(mut b, s, "std.Result", [state_ty, error])?
+    let init_ty = fn_ty(mut b, [], ok_state)
+    let handle_ty = fn_ty(mut b, [.Move { ty: state_ty }, .Move { ty: msg_ty }], next_result(mut b, s, state_ty)?)
+    let dead = std.meta.push_expr(mut b, .Def { target: std.meta.emitted_def(2), type_args: [] })
+    let spec = std.meta.declared_use(s, "actors4blood.ActorSpec")?
+    let build = std.meta.push_expr(mut b, .Call { callee: std.meta.declared_use(s, "actors4blood.ActorSpec.new")?, has_member: false, member: "", type_args: [state_ty, msg_ty], args: [
+        std.meta.CallArg { convention: .Move, value: std.meta.param(mut b, 0) },
+        read_param(mut b, "init", init_ty, 1),
+        read_param(mut b, "handle", handle_ty, 2),
+        std.meta.CallArg { convention: .Read, value: dead },
+    ] })
+    .Fn {
+        name: "${std.meta.def_info(s, s.target).name}.spec",
+        params: [
+            std.meta.ParamSig { name: "name", ty: std.meta.push_ty(mut b, .Str), convention: .Move, attrs: [], refined: .None },
+            std.meta.ParamSig { name: "init", ty: init_ty, convention: .Read, attrs: [], refined: .None },
+            std.meta.ParamSig { name: "handle", ty: handle_ty, convention: .Read, attrs: [], refined: .None },
+        ],
+        return_type: std.meta.push_ty(mut b, .Named { def: spec, args: [state_ty, msg_ty] }),
+        needs: [],
+        overflow: .Default,
+        body: build,
+    }
+}
+
+priv fn param_mode(c: std.meta.Convention) -> ParamMode {
+    match c { .Read => .Read, .Inout => .Mut, .Move => .Move }
+}
+
+priv fn op_shape(s: std.meta.Schema, op: std.meta.OpSig) -> OpShape {
+    OpShape {
+        name: op.sig.name.clone(),
+        params: op.sig.params.map({ p => ParamShape { name: p.name.clone(), ty: p.ty.id, mode: param_mode(p.convention), reply: reply_ty(s, p.ty) } }),
+        unit: std.meta.ty_node(s, op.sig.return_type) is .Unit,
+    }
+}
+
+priv fn actor_refusal(s: std.meta.Schema, ops: Vec<std.meta.OpSig>) -> Option<Refusal> {
+    let shaped = actor_shapes(ops.map({ op => op_shape(s, op) }))
+    if shaped.is_some() { return shaped }
+    Derive.variants(.Actor, ops.map({ op => op.sig.name.clone() })).err()
+}
+
+priv fn derive_actor(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let info = std.meta.def_info(s, s.target)
+    let .Service { ops, .. } = info.shape else { fail refuse("Actor expects a service") }
+    if actor_refusal(s, ops) is .Some(refusal) { fail refuse(Derive.reason(refusal)) }
+    let b = std.meta.builder(s)
+    let linear = ops.any({ op => has_reply(s, op) })
+    let msg = std.meta.Item.Type { name: "${info.name}.Msg", linear, variants: ops.map({ op => msg_variant(op) }) }
+    std.meta.items(b, [msg, dispatch_item(mut b, s, ops), dead_letter_item(mut b, s, ops)?, handle_item(mut b, s, ops)?, spec_item(mut b, s, ops)?])
+}

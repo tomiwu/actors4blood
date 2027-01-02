@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+from pathlib import Path
 import unittest
 
 import check_contracts as k
@@ -368,6 +369,22 @@ class FixturesTest(unittest.TestCase):
     def test_the_repository_runs_its_fixtures(self):
         texts = {f: repo_text(f) for f in [*k.FIXTURES, "scripts/consumers.sh", "docs/contracts.md"]}
         self.assertEqual(k.check_fixtures(texts), [])
+
+    def test_each_refusal_fixture_must_run_and_name_its_reason(self):
+        script = " ".join(Path(p).stem + " " + r for p, r in k.REFUSALS.items()) + " accept_service"
+        names = [*k.REFUSALS, k.CONTROL]
+        full = {**{p: "" for p in names}, "scripts/consumers.sh": script}
+        full["scripts/consumers.sh"] += " " + " ".join(Path(p).name for p in names)
+        self.assertEqual(k.check_refusals(full), [])
+        self.assertTrue(k.check_refusals({**full, "scripts/consumers.sh": "accept_service"}))
+        self.assertTrue(k.check_refusals({**full, "scripts/fixtures/refuse_extra.blood": ""}))
+        missing = dict(full)
+        del missing[k.CONTROL]
+        self.assertTrue(k.check_refusals(missing))
+
+    def test_the_repository_runs_its_refusal_fixtures(self):
+        texts = {f: repo_text(f) for f in [*k.REFUSALS, k.CONTROL, "scripts/consumers.sh"]}
+        self.assertEqual(k.check_refusals(texts), [])
 
     def test_a_pending_derive_test_must_call_the_stub_of_its_rule(self):
         pkg = "packages/actors4blood-derive-reference"

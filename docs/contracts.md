@@ -484,7 +484,7 @@ Gives the release of the package, `0.1.0`. The CI job `consumers` calls it from 
 
 ### 3.12 Derive support in `packages/actors4blood`
 
-Issue #57 defines two derives before their code. `Actor` and `Persistent` are marker traits of the core, so a user writes `@derive(actors4blood.Actor)` and `@derive(actors4blood.Persistent)`. The core does not depend on a persistence package: both derives generate code from the core types and `std` only. The design is in section 12. The items below are the runtime side of the derives. The deriver functions come with the slices #58 to #62.
+Issue #57 defines two derives before their code. `Actor` and `Persistent` are marker traits of the core, so a user writes `@derive(actors4blood.Actor)` and `@derive(actors4blood.Persistent)`. The core does not depend on a persistence package: both derives generate code from the core types and `std` only. The design is in section 12. The items below are the runtime side of the derives. The deriver of `Actor` is real since issue #58. The other deriver functions come with the slices #59 to #62.
 
 ```blood
 pub trait Actor
@@ -518,11 +518,17 @@ pub enum Refusal {
     Reserved { op: str }
     Missing { op: str }
     SameVariant { first: str, second: str, variant: str }
+    NoOps
+    Signature { op: str, fault: Fault }
 }
+
+pub enum Fault { NoState, StateType, BadState, MutField, NotUnit, ReplyPlace }
 
 pub fn Derive.variant(op: str) -> Result<str, Refusal>
 
 pub fn Derive.variants(kind: DeriveKind, ops: Vec<str>) -> Result<Vec<str>, Refusal>
+
+pub fn Derive.reason(refusal: Refusal) -> str
 
 pub fn Derive.stage(kind: DeriveKind) -> DeriveStage
 ```
@@ -535,10 +541,11 @@ pub fn Derive.stage(kind: DeriveKind) -> DeriveStage
 | `RecordError` | Why a snapshot or an event record is refused (DRV-18). `UnknownVersion`: the record is newer than `latest`. `Migration`: the migration from version `from` failed. | None. | Owns its fields. |
 | `RecordKind` | Tells `Account.migrate` what it migrates. | None. | Copy. |
 | `OperationKind`, `OperationInfo`, `ActorDescription` | The description of an actor (DRV-19). `schema` is 0 for an `Actor`. | Names and counts only. | Owns its fields. |
-| `DeriveKind`, `Refusal` | The two derives and the reasons for a refusal. | A `Refusal` names the operation. | Copy, and owns its fields. |
+| `DeriveKind`, `Refusal`, `Fault` | The two derives, the reasons for a refusal and the faults of a signature (DRV-6). | A `Refusal` names the operation. | Copy, and owns its fields. |
+| `Derive.reason` | The compile error text of a `Refusal`. | The text names the operation and the reason. | Borrows the refusal. |
 | `Derive.variant` | Turns an operation name into a variant name (DRV-2). | `Err(BadName)` for a name that is not lower snake case. | Borrows the name. |
 | `Derive.variants` | Checks the operations of one service and gives the variant names (DRV-3). | The deriver calls it first, and turns each `Err` into a compile error. | Borrows the names. |
-| `DeriveStage`, `Derive.stage` | `Stub` until the slices of a derive land. A pending contract test reads it. | Returns `Stub`. | Copy. |
+| `DeriveStage`, `Derive.stage` | `Stub` until the slices of a derive land. | `Done` for `Actor`, `Stub` for `Persistent`. | Copy. |
 
 - **DRV-1** `Actor` and `Persistent` are traits of the core. The core has no dependency on a persistence package.
 - **DRV-2** `Derive.variant` joins the segments of the name at `_` and writes the first letter of each segment in upper case: `add_many` gives `AddMany`. A name is lower snake case: letters and digits, a letter first, no empty segment. Any other name gives `Err(BadName)`.
@@ -1133,8 +1140,8 @@ Decisions for Blood 0.0.30:
 - `@derive(...)` accepts only trait paths in Blood 0.0.30. The form `@derive(actors4blood.Persistent, schema: 1)` is refused (`derive_attr`). The options of a derive go in a header attribute of the same trait: `@derive(actors4blood.Persistent)` and `@actors4blood.Persistent(schema: 1, migrate: Account.migrate)`. The names `actors4blood.Actor` and `actors4blood.Persistent` are as in the issue. ADR 0020 records the attribute.
 - `Actor` and `Persistent` both live in the core (DRV-1). `Persistent` generates only pure code with `std.Json`. The journal, the backends and the persistent actor are in `actors4blood-persistence` (v0.3) and use the generated `encode_event`, `decode_event`, `snapshot` and `restore`.
 - All generated items are members of the service name: `Counter.Msg`, `Counter.dispatch`. Generated names are a fixed set. The deriver refuses an operation that has one of them (DRV-3). A user operation `apply` collided with a generated `Account.apply` in the prototype, so `apply` is now the operation that the user writes for `Persistent`, and the derive never generates it.
-- A layer has no value, and a stored `fn` carries no `needs`. The generated `handle` function is a plain `fn`. Its body is `provide { <Service>.Live } { dispatch }`. A test proved that this works on a worker with `ask` (`reference_tests.blood`). The layer `<Service>.Live` has no `needs`, because `handle` declares none. A layer that needs a host service is refused by the compiler (`service_wiring`). Slow work goes to a message (coding standard 23).
-- The generated code is not checked by `scripts/check_repo.py`, but the reference cannot hold `provide` outside `main`. The reference `handle` is therefore a stub, and a test provides the layer.
+- A layer has no value, and a stored `fn` carries no `needs`. A deriver cannot name the layer `<Service>.Live` in Blood 0.0.30: the schema holds only the types of the signatures, a `uses` path is fixed in the trait, and an attribute holds no layer (ADR 0021). The generated `handle` therefore has `needs { <Service> }`. The user writes the stored handler: a plain `fn` whose body is `provide { <Service>.Live } { <Service>.handle(move s, move msg) }`. A test proved that this works on a worker with `ask` (`reference_tests.blood`). A layer that needs a host service is refused by the compiler (`service_wiring`). Slow work goes to a message (coding standard 23).
+- The user handler and the layer `provide` stay in the program. `scripts/check_repo.py` allows `provide` in tests only, so the reference holds the handler in its tests.
 - A `Msg` that has a variant with a `Reply` is a `linear enum`. `dispatch` and `dead_letter` take it by `move` and consume it once. A second use does not compile (DRV-10).
 - The prototype generated no `impl std.Json`. The JSON functions are members of the enum and use the text format of `std.Json` for an enum: `{"Add":{"n":4}}` and `"Reset"` for a variant without fields.
 
@@ -1169,9 +1176,9 @@ pub fn Account.migrate(
 ) -> Result<std.json.Value, actors4blood.MigrationError>
 ```
 
-Generated for `@derive(actors4blood.Actor)` on `Counter`. An operation whose last parameter is a `Reply<R>` is an ask. The other operations are tells:
+Generated for `@derive(actors4blood.Actor)` on `Counter`. An operation whose last parameter is a `Reply<R>` is an ask. The other operations are tells. The deriver writes the first block (issue #58). The contract tests compile and run it. The second block is hand-written in the reference until the slice #59:
 
-```blood
+```text
 pub linear enum Counter.Msg {
     Add { n: u64 }
     Get { reply: actors4blood.Reply<u64> }
@@ -1181,12 +1188,16 @@ pub fn Counter.dispatch(mut state: CounterState, move msg: Counter.Msg) -> () ne
 
 pub fn Counter.dead_letter(move msg: Counter.Msg) -> ()
 
-pub fn Counter.handle(move s: CounterState, move msg: Counter.Msg) -> Result<actors4blood.Next<CounterState>, actors4blood.ActorError>
+pub fn Counter.handle(move s: CounterState, move msg: Counter.Msg) -> Result<actors4blood.Next<CounterState>, actors4blood.ActorError> needs { Counter }
 
 pub fn Counter.spec(
-    move name: str, init: fn() -> Result<CounterState, actors4blood.ActorError>,
+    move name: str,
+    init: fn() -> Result<CounterState, actors4blood.ActorError>,
+    handle: fn(move CounterState, move Counter.Msg) -> Result<actors4blood.Next<CounterState>, actors4blood.ActorError>,
 ) -> actors4blood.ActorSpec<CounterState, Counter.Msg>
+```
 
+```blood
 pub fn Counter.Msg.encode(msg: Counter.Msg) -> Result<str, actors4blood.MessageError>
 
 pub fn Counter.Msg.decode(text: str) -> Result<Counter.Msg, actors4blood.MessageError>
@@ -1233,8 +1244,8 @@ pub fn version() -> str
 | `Counter.Msg` | The protocol: one variant for each operation (DRV-5). | Linear when a variant holds a `Reply`. | Moves. |
 | `Counter.dispatch` | Calls the operation of the variant. | Needs the layer. With a `fails` row, the row is the union of the rows of the operations. | Moves the message. The state is `mut`. |
 | `Counter.dead_letter` | Ends each `Reply` with `Reply.cancel` (DRV-9). Other fields are dropped. | Does not fail. | Moves the message. |
-| `Counter.handle` | The handler of the spec. It gives the layer (DRV-7). | `Ok(Continue)` after `dispatch`. An operation error becomes `ActorError`, and supervision decides (ACT-3). | Moves state and message. |
-| `Counter.spec` | `ActorSpec.new` with `handle` and `dead_letter` (DRV-8). | The user writes the roster entry. | Moves the name. |
+| `Counter.handle` | The handler of the spec. It has `needs { Counter }`, so the user wraps it with `provide` (DRV-7). | `Ok(Continue)` after `dispatch`. A declared operation error becomes `ActorError` with the name of the error type as reason, and supervision decides (ACT-3). | Moves state and message. |
+| `Counter.spec` | `ActorSpec.new` with the user handler and `dead_letter` (DRV-8). | The user writes the roster entry. | Moves the name. |
 | `Counter.Msg.encode`, `decode` | JSON of a message (DRV-12, DRV-13). | `decode(encode(m))` equals `m`. `decode` never gives a `Reply`. | `encode` borrows the message. |
 | `Counter.tell_add`, `try_tell_add`, `ask_get` | Typed clients of `Ref.tell`, `Ref.try_tell` and `Ref.ask` (DRV-11). | A name is `tell_`, `try_tell_` or `ask_` and the operation name. | Move the fields. A refused message returns. |
 | `Account.Cmd` | One variant for each command: all operations except `apply` (DRV-14). | Fields are the parameters after the state. | Moves. |
@@ -1250,9 +1261,9 @@ pub fn version() -> str
 Rules of `Actor`:
 
 - **DRV-5** `Msg` has one variant for each operation, in operation order. The first parameter is the state and is not a field. Each other parameter is a field with its name and type, in order. `dispatch(mut state, move msg)` calls the operation of the variant with the state and the fields. A field moves into the operation. The variant name is `Derive.variant` of the operation name.
-- **DRV-6** The deriver refuses these signatures at compile time, with the operation and the reason in the message: an operation without a state parameter; two operations with different state types; a `mut`, `move` or `Reply` state; a `mut` parameter after the state; a return type other than `()`; a `Reply` that is not the last parameter, or a second `Reply`; a parameter type that is not `std.Portable` and `std.Storable`; a name of DRV-3; both derives on one service. [pending] The test reads `Derive.stage`. The slice #58 adds a compile-failure fixture for each refusal.
-- **DRV-7** `handle` is a plain `fn` with no `needs`. Its body is `provide { <Service>.Live } { ... dispatch ... }`. The layer name is the service name and `.Live`. [pending] The reference `handle` is a stub. The test `a stored handler gets its layer from provide inside its body` runs `dispatch` on a worker with `tell` and `ask`.
-- **DRV-8** `spec(name, init)` returns `ActorSpec.new(name, init, handle, dead_letter)`, so it has the defaults of ACT-1.
+- **DRV-6** The deriver refuses these signatures at compile time, with the operation and the reason in the message (`Derive.reason`): a target that is not a service; a service without operations; an operation without a state parameter; two operations with different state types; a `move` or `Reply` state; a `mut` parameter after the state; a return type other than `()`; a `Reply` that is not the last parameter, or a second `Reply`; a name of DRV-3. A state is read or `mut`. The compile-failure fixtures `scripts/fixtures/refuse_*.blood` check the reasons in the CI job `consumers`. The check that a parameter type is `std.Portable` and `std.Storable` is left to the compiler of the generated code. Both derives on one service are left to the compiler, which refuses the second set of generated names.
+- **DRV-7** `handle` has `needs { <Service> }`, because Blood 0.0.30 does not let a deriver name the layer (ADR 0021). Its body calls `dispatch` and returns `Ok(Continue { state })`. Each error type of the `fails` rows becomes `Err(ActorError { reason })`, where `reason` is the name of the error type. The user writes the stored handler: `provide { <Service>.Live } { <Service>.handle(move s, move msg) }`. The test `a stored handler gets its layer from provide inside its body` runs it on a worker with `tell` and `ask`.
+- **DRV-8** `spec(name, init, handle)` returns `ActorSpec.new(name, init, handle, dead_letter)`, so it has the defaults of ACT-1. `handle` is the stored handler of the user (DRV-7).
 - **DRV-9** `dead_letter` ends each `Reply` in the message with `Reply.cancel`, so `ask` fails with `Abandoned` (RPL-4, SUP-7). It never sends a value.
 - **DRV-10** A linear `Msg` is used once. A function that moves the same message into `dispatch` twice does not compile (`use_after_move`). The fixture `scripts/fixtures/reuse_message.blood` checks this in the CI job `consumers`. The slices #58 and #59 run the fixture against the generated code.
 - **DRV-11** An operation without a `Reply` gets `tell_<op>` and `try_tell_<op>`. An operation with a `Reply` as its last parameter gets `ask_<op>` only, and the `Reply` is not a parameter of the client. A client builds the variant and calls `Ref.tell` (with `timeout_ms`), `Ref.try_tell` or `Ref.ask`. An error of the send (`Rejected`, `AskFailure`) returns the message, as in MBX-4 and RPL-5.
@@ -1270,13 +1281,13 @@ Rules of `Persistent`:
 
 Issue #42 (design of the v0.3 journal) builds on DRV-16 to DRV-18: the payload of a journal record is the text of `encode_event`, a snapshot is the text of `snapshot`, and the schema version is the `v` field.
 
-What the user still writes: the state with `@derive(Eq, Show, std.Json)`; the service with its operations; the layer `<Service>.Live`; for `Persistent`, the error types, `apply`, a custom event enum (optional), `migrate` and default values for new fields; the roster entry (`a.run(Counter.spec(...))`); and the `spawn` call.
+What the user still writes: the state with `@derive(Eq, Show, std.Json)`; the service with its operations; the layer `<Service>.Live`; the stored handler that wraps `<Service>.handle` with `provide { <Service>.Live }`; for `Persistent`, the error types, `apply`, a custom event enum (optional), `migrate` and default values for new fields; the roster entry (`a.run(Counter.spec(...))`); and the `spawn` call.
 
 Pending tests and the issues that enable them:
 
 | Rules | Issue |
 |---|---|
-| DRV-6, DRV-7 (and DRV-5, DRV-8, DRV-9, DRV-10 on generated code) | #58: the `Actor` deriver, the protocol enum, `dispatch`, `handle`, `dead_letter`, `spec` |
+| DRV-5 to DRV-10 on generated code (done) | #58: the `Actor` deriver, the protocol enum, `dispatch`, `handle`, `dead_letter`, `spec` |
 | DRV-11 to DRV-13 | #59: typed clients and JSON messages |
 | DRV-14 to DRV-16 | #60: the `Persistent` deriver, commands, events and `apply` |
 | DRV-17, DRV-18 | #61: snapshots, schema version and migration |

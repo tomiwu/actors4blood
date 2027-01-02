@@ -1,0 +1,110 @@
+namespace actors4blood
+
+priv fn def_of(name: str, path: str, move shape: std.meta.DefShape) -> std.meta.DefInfo {
+    std.meta.DefInfo { name: name.clone(), has_origin: false, shape, path: path.clone(), generic_path: "", type_args: [] }
+}
+
+priv fn bare_def(name: str, path: str) -> std.meta.DefInfo { def_of(name, path, .Other) }
+
+priv fn sig_param(name: str, ty: u64, convention: std.meta.Convention) -> std.meta.ParamSig {
+    std.meta.ParamSig { name: name.clone(), ty: std.meta.Ty { id: ty }, convention, attrs: [], refined: .None }
+}
+
+priv fn sig_op(name: str, move params: Vec<std.meta.ParamSig>, move fails: Vec<std.meta.Def>) -> std.meta.OpSig {
+    let sig = std.meta.FnSig { name: name.clone(), params, return_type: std.meta.Ty { id: 0 }, fails, needs: [] }
+    std.meta.OpSig { sig, suspends: false, attrs: [], doc: "" }
+}
+
+priv fn add_op() -> std.meta.OpSig { sig_op("add", [sig_param("state", 1, .Inout), sig_param("n", 2, .Read)].to_vec(), Vec.new<std.meta.Def>()) }
+
+priv fn get_op() -> std.meta.OpSig { sig_op("get", [sig_param("state", 1, .Read), sig_param("reply", 3, .Move)].to_vec(), Vec.new<std.meta.Def>()) }
+
+priv fn boom_op() -> std.meta.OpSig {
+    sig_op("boom", [sig_param("state", 1, .Read)].to_vec(), [std.meta.Def { id: 9 }, std.meta.Def { id: 10 }].to_vec())
+}
+
+priv fn counter_shape() -> std.meta.DefShape { service([add_op(), get_op()].to_vec()) }
+
+priv fn adder_shape() -> std.meta.DefShape { service([add_op()].to_vec()) }
+
+priv fn boomer_shape() -> std.meta.DefShape { service([boom_op()].to_vec()) }
+
+priv fn service(move ops: Vec<std.meta.OpSig>) -> std.meta.DefShape { .Service { ops, mounts: [], attrs: [], doc: "" } }
+
+priv fn schema(move shape: std.meta.DefShape) -> std.meta.Schema {
+    let variants = [std.meta.Variant { name: "Jam", fields: [], attrs: [], doc: "", positional: false, private: false }].to_vec()
+    let defs = [
+        def_of("Counter", "t.Counter", move shape), bare_def("State", "t.State"), bare_def("Reply", "actors4blood.Reply"),
+        bare_def("cancel", "actors4blood.Reply.cancel"), bare_def("Result", "std.Result"), bare_def("Next", "actors4blood.Next"),
+        bare_def("ActorError", "actors4blood.ActorError"), bare_def("ActorSpec", "actors4blood.ActorSpec"),
+        bare_def("new", "actors4blood.ActorSpec.new"), bare_def("Boom", "t.Boom"),
+        def_of("Jam", "t.Jam", .Enum { linear: false, variants }),
+    ].to_vec()
+    let types = [
+        std.meta.TyNode.Unit, .Named { def: std.meta.Def { id: 1 }, args: [] }, .Scalar { kind: .U64 },
+        .Named { def: std.meta.Def { id: 2 }, args: [std.meta.Ty { id: 2 }].to_vec() },
+    ].to_vec()
+    let uses = [2u64, 3, 4, 5, 6, 7, 8].map({ i => std.meta.Def { id: i } })
+    std.meta.Schema { target: std.meta.Def { id: 0 }, trait_def: std.meta.Def { id: 11 }, defs, types, implemented: [], uses }
+}
+
+priv fn items_of(move shape: std.meta.DefShape) -> Vec<std.meta.Item> {
+    match try derive_actor(schema(move shape)) {
+        .Ok(.Items { types: _, pats: _, exprs: _, items }) => items,
+        _ => [],
+    }
+}
+
+priv fn reason_of(move shape: std.meta.DefShape) -> str {
+    match try derive_actor(schema(move shape)) {
+        .Err(refused) => refused.reason.clone(),
+        .Ok(_) => "",
+    }
+}
+
+priv fn msg_is_linear(items: Vec<std.meta.Item>) -> bool {
+    match items[0] { .Type { name: _, linear, variants: _ } => linear, _ => false }
+}
+
+priv fn fn_names(items: Vec<std.meta.Item>) -> Vec<str> {
+    items.map({ i => match i { .Fn { name, .. } => name.clone(), .Type { name, .. } => name.clone(), _ => "" } })
+}
+
+priv fn has_try(move shape: std.meta.DefShape) -> bool {
+    match try derive_actor(schema(move shape)) {
+        .Ok(.Items { types: _, pats: _, exprs, items: _ }) => exprs.any({ e => match e { .Try { .. } => true, _ => false } }),
+        _ => false,
+    }
+}
+
+priv fn has_or_pattern(move shape: std.meta.DefShape) -> bool {
+    match try derive_actor(schema(move shape)) {
+        .Ok(.Items { types: _, pats, exprs: _, items: _ }) => pats.any({ p => match p { .Or { .. } => true, _ => false } }),
+        _ => false,
+    }
+}
+
+test "the deriver writes the protocol, dispatch, dead letter, handle and spec in this order" {
+    let items = items_of(counter_shape())
+    assert fn_names(items) == ["Counter.Msg", "Counter.dispatch", "Counter.dead_letter", "Counter.handle", "Counter.spec"]
+}
+
+test "a protocol with a Reply is linear, and one without is not" {
+    assert msg_is_linear(items_of(counter_shape()))
+    assert !msg_is_linear(items_of(adder_shape()))
+}
+
+test "a declared error gives a try in handle, and an enum error gives an or pattern" {
+    assert has_try(boomer_shape()) && has_or_pattern(boomer_shape())
+    assert !has_try(adder_shape())
+}
+
+test "a target that is not a service is refused with a reason" {
+    assert reason_of(.Other) == "Actor expects a service"
+}
+
+test "a bad signature is refused with the reason of the operation" {
+    assert reason_of(service([sig_op("ping", Vec.new<std.meta.ParamSig>(), Vec.new<std.meta.Def>())].to_vec())).starts_with("operation ping has no state")
+    assert reason_of(service([add_op(), add_op()].to_vec())).contains("same variant")
+    assert reason_of(service(Vec.new<std.meta.OpSig>())) == "Actor expects a service with at least one operation"
+}

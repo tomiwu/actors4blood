@@ -59,6 +59,7 @@ pub fn lose(move h: actors4blood.$type<u64>, ready: bool) -> () {
 SOURCE
   if (cd "$app" && blood check) > "$tmp/lost" 2>&1; then echo "a lost $type compiles" >&2; exit 1; fi
   grep -q linear_not_consumed "$tmp/lost" || { cat "$tmp/lost" >&2; exit 1; }
+  rm "$app/src/lost.blood"
   echo "consumer ok: a lost $type does not compile"
 }
 
@@ -202,6 +203,19 @@ refuse_reuse() {
   echo "consumer ok: a reused linear message does not compile"
 }
 
+# DRV-6: a service that the derive accepts compiles. Each bad service gives a compile error with a clear reason.
+refuse_derive() {
+  local app="$tmp/consumer-actors4blood" fixture="$1" reason="$2"
+  cp "$ROOT/scripts/fixtures/accept_service.blood" "$app/src/accept.blood"
+  (cd "$app" && blood check) > "$tmp/accept" 2>&1 || { cat "$tmp/accept" >&2; echo "the control service does not compile" >&2; exit 1; }
+  rm "$app/src/accept.blood"
+  cp "$ROOT/scripts/fixtures/$fixture.blood" "$app/src/$fixture.blood"
+  if (cd "$app" && blood check) > "$tmp/$fixture" 2>&1; then echo "$fixture compiles" >&2; exit 1; fi
+  grep -q "$reason" "$tmp/$fixture" || { cat "$tmp/$fixture" >&2; echo "$fixture: the error does not say: $reason" >&2; exit 1; }
+  rm "$app/src/$fixture.blood"
+  echo "consumer ok: $fixture does not compile"
+}
+
 count=0
 for pkg in "$ROOT"/packages/*/package.blood; do
   consume "packages/$(basename "$(dirname "$pkg")")"
@@ -214,3 +228,8 @@ refuse_lost Reply "send(move h, 1u64)"
 refuse_lost Shared "release(move h)"
 refuse_lost Chunked "release(move h)"
 refuse_reuse
+refuse_derive refuse_not_service "Actor expects a service"
+refuse_derive refuse_no_state "operation ping has no state parameter"
+refuse_derive refuse_state_types "operation right has a state type that differs"
+refuse_derive refuse_same_variant "operations a1b and a_1b give the same variant A1b"
+refuse_derive refuse_name_collision "output .fn Clash.spec. collides with service operation"

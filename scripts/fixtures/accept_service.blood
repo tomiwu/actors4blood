@@ -1,0 +1,9 @@
+namespace consumer
+
+pub struct Gauge { level: u64 }
+
+@derive(actors4blood.Actor)
+pub service Tank {
+    fn fill(mut state: Gauge, by: u64) -> ()
+    fn level(state: Gauge, move reply: actors4blood.Reply<u64>) -> ()
+}

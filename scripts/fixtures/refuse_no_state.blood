@@ -1,0 +1,6 @@
+namespace consumer
+
+@derive(actors4blood.Actor)
+pub service Bare {
+    fn ping() -> ()
+}

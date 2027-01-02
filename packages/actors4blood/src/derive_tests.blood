@@ -1,5 +1,5 @@
 namespace actors4blood
 
-test "the stage of each derive is Stub until its slices land" {
-    assert Derive.stage(.Actor) == .Stub && Derive.stage(.Persistent) == .Stub
+test "the stage of a derive is Stub until its slices land" {
+    assert Derive.stage(.Actor) == .Done && Derive.stage(.Persistent) == .Stub
 }

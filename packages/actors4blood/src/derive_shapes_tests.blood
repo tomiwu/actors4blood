@@ -1,0 +1,56 @@
+namespace actors4blood
+
+priv fn param(move name: str, ty: u64, mode: ParamMode, reply: bool) -> ParamShape { ParamShape { name, ty, mode, reply } }
+
+priv fn state(mode: ParamMode) -> ParamShape { param("state", 1, mode, false) }
+
+priv fn op(move name: str, move params: Vec<ParamShape>, unit: bool) -> OpShape { OpShape { name, params, unit } }
+
+priv fn tell(move name: str) -> OpShape { op(move name, [state(.Mut), param("n", 2, .Read, false)].to_vec(), true) }
+
+priv fn fault(ops: Vec<OpShape>) -> Option<Fault> {
+    match actor_shapes(ops) {
+        .Some(.Signature { op: _, fault }) => .Some(fault),
+        _ => .None,
+    }
+}
+
+test "a service with tells and an ask is accepted" {
+    let ask = op("get", [state(.Read), param("reply", 3, .Move, true)].to_vec(), true)
+    assert actor_shapes([tell("add"), ask]) == .None
+}
+
+test "a service without operations is refused" {
+    assert actor_shapes([]) == .Some(.NoOps)
+}
+
+test "an operation without a state parameter is refused" {
+    assert actor_shapes([op("add", Vec.new<ParamShape>(), true)]) == .Some(.Signature { op: "add", fault: .NoState })
+}
+
+test "two state types are refused" {
+    let other = op("add", [param("state", 9, .Mut, false)].to_vec(), true)
+    assert actor_shapes([tell("reset"), other]) == .Some(.Signature { op: "add", fault: .StateType })
+}
+
+test "a state that moves or holds a Reply is refused" {
+    assert fault([op("a", [state(.Move)].to_vec(), true)]) == .Some(.BadState)
+    assert fault([op("a", [param("state", 1, .Read, true)].to_vec(), true)]) == .Some(.BadState)
+}
+
+test "a mut field, a result and a misplaced Reply are refused" {
+    assert fault([op("a", [state(.Mut), param("n", 2, .Mut, false)].to_vec(), true)]) == .Some(.MutField)
+    assert fault([op("a", [state(.Mut)].to_vec(), false)]) == .Some(.NotUnit)
+    let early = [state(.Read), param("r", 3, .Move, true), param("n", 2, .Read, false)].to_vec()
+    assert fault([op("a", early, true)]) == .Some(.ReplyPlace)
+    let twice = [state(.Read), param("r", 3, .Move, true), param("s", 3, .Move, true)].to_vec()
+    assert fault([op("a", twice, true)]) == .Some(.ReplyPlace)
+}
+
+test "each refusal has a reason that names the operation" {
+    assert Derive.reason(.Signature { op: "add", fault: .NoState }).starts_with("operation add has no state")
+    assert Derive.reason(.Reserved { op: "spec" }) == "operation spec has a name that the derive generates"
+    assert Derive.reason(.SameVariant { first: "a1b", second: "a_1b", variant: "A1b" }).contains("a_1b")
+    assert Derive.reason(.NoOps).contains("service") && Derive.reason(.BadName { op: "X" }).contains("snake")
+    assert Derive.reason(.Missing { op: "apply" }).contains("apply")
+}

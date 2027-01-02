@@ -1,0 +1,8 @@
+namespace consumer
+
+pub struct Pile { n: u64 }
+
+@derive(actors4blood.Actor)
+pub service Clash {
+    fn spec(mut state: Pile) -> ()
+}
