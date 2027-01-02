@@ -1,0 +1,68 @@
+namespace actors4blood
+
+@derive(Eq, Show, std.Json)
+priv struct Memo { id: u64, text: str, tags: Vec<str> }
+
+priv fn memo() -> Memo { Memo { id: 7, text: "a \"b\"\n", tags: ["x", "y"] } }
+
+priv fn plain_codec() -> JsonCodec { JsonCodec { pretty: false } }
+
+priv fn memo_round_trip(c: JsonCodec, msg: Memo) -> Result<Memo, CodecError> {
+    let bytes = Codec.encode(c, msg)?
+    Codec.decode(c, bytes.view_of())
+}
+
+priv fn memo_bad_offset(text: str) -> Option<u64> {
+    let decoded: Result<Memo, CodecError> = Codec.decode(plain_codec(), std.bytes.of_str(text))
+    match decoded { .Err(.Malformed { at }) => .Some(at), _ => .None }
+}
+
+test "a compact JSON codec gives back the same message" {
+    assert memo_round_trip(plain_codec(), memo()) == .Ok(memo())
+}
+
+test "a pretty JSON codec gives back the same message" {
+    assert memo_round_trip(JsonCodec { pretty: true }, memo()) == .Ok(memo())
+}
+
+test "a compact JSON codec writes one line" {
+    let .Ok(bytes) = Codec.encode(plain_codec(), memo()) else { assert false; return }
+    assert bytes.view_of().find_byte(0, bytes.len(), '\n') == bytes.len()
+}
+
+test "a pretty JSON codec writes more than one line" {
+    let .Ok(bytes) = Codec.encode(JsonCodec { pretty: true }, 1u64) else { assert false; return }
+    let .Ok(object) = Codec.encode(JsonCodec { pretty: true }, memo()) else { assert false; return }
+    assert bytes.len() == 1
+    assert object.view_of().find_byte(0, object.len(), '\n') < object.len()
+}
+
+test "a number keeps its value" {
+    let c = plain_codec()
+    let .Ok(bytes) = Codec.encode(c, 42u64) else { assert false; return }
+    let back: Result<u64, CodecError> = Codec.decode(c, bytes.view_of())
+    assert back == .Ok(42u64)
+}
+
+test "decode of text that ends early reports the offset" {
+    assert memo_bad_offset("{\"id\":7,") == .Some(8)
+}
+
+test "decode of a wrong value reports Malformed" {
+    assert memo_bad_offset("{\"id\":\"x\",\"text\":\"\",\"tags\":[]}") is .Some(_)
+}
+
+test "decode of empty bytes reports Malformed" {
+    assert memo_bad_offset("") == .Some(0)
+}
+
+test "decode of bytes that are not UTF-8 reports Malformed" {
+    let decoded: Result<Memo, CodecError> = Codec.decode(plain_codec(), [0xffu8, 0xfe])
+    assert decoded is .Err(.Malformed { .. })
+}
+
+test "encode leaves the message with the caller" {
+    let msg = memo()
+    let _ = Codec.encode(plain_codec(), msg)
+    assert msg == memo()
+}
