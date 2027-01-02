@@ -123,9 +123,9 @@ A local test on Blood 0.0.30 proved this form with a `file://` repository.
 | PS3 | Fine-grained PAT for tomiwu/actors4blood only: Contents, Issues, Pull requests, Workflows, Administration, Actions, all read/write. Requested after the repo exists. Name in the loop: `GH_PAT_ACTORS4BLOOD`. |
 | PS4 | `CURSOR_API_KEY` for the Grok reviewer, in `.sandcastle/.env`. `LOOP_WEBHOOK_URL` and `LOOP_WEBHOOK_KEY`, in `/workspace/actors4blood-state/webhook.env`. `CLAUDE_CODE_OAUTH_TOKEN` is available on the box. |
 | PS5 | Blood 0.0.30, Clang 16 or later, workspace of packages, tests in `*_tests.blood`, crap4blood with bloodwork 0.2.1. |
-| PS6 | Required CI jobs: `check`, `lint`, `test`, `build`, `crap`, `bench`, `consumers`, `model`. Issue #2 sets up the first seven jobs. Issue #18 adds `model` and updates branch protection to require it. No `format` job, because Blood has no formatter. Branch protection on main: every job required, force-push off. |
+| PS6 | CI checks: `check`, `lint`, `test`, `build`, `crap`, `bench`, `consumers`, `model`. Issue #2 sets up the first seven jobs. Issue #18 adds `model` and updates branch protection to require it. No `format` job, because Blood has no formatter. CI calls the shared workflow `tomiwu/actions/.github/workflows/blood-ci.yml@v1` for `check`, `lint`, `test` and `build`. The local jobs are `test-loop` (loop tests and the secret-log test), `crap`, `bench`, `consumers` and `model`. The job `gate` needs all of them and succeeds only when every one succeeds. Branch protection on main: only `gate` is required, force-push off. |
 
-GATE=github. GitHub Actions runs the jobs, and branch protection on main requires every job. The loop squash-merges with `--match-head-commit` when every required check on the head SHA has conclusion "success".
+GATE=github. GitHub Actions runs the jobs, and branch protection on main requires only the check `gate`. The loop squash-merges with `--match-head-commit` when every required check on the head SHA has conclusion "success".
 
 ### Model use
 

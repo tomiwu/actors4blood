@@ -6,11 +6,13 @@ import check_repo as c
 
 
 def ci_text():
-    steps = "".join(f"      - {s}\n" for s in ["uses: actions/checkout@v7", "uses: ./.github/actions/setup-blood",
-                                             "run: sudo apt-get update && sudo apt-get install -y clang lld",
-                                             "run: bash scripts/require-clang.sh"])
-    jobs = "".join(f"  {j}:\n    runs-on: ubuntu-24.04\n    steps:\n{steps}      - run: {' '.join(c.JOB_COMMANDS[j])}\n" for j in c.JOBS)
-    return "on:\n  pull_request:\n  workflow_dispatch:\n\npermissions:\n  contents: read\n\njobs:\n" + jobs
+    with open(c.ROOT / c.CI_PATH, encoding="utf-8") as f:
+        return f.read()
+
+
+def repo_text(path):
+    with open(c.ROOT / path, encoding="utf-8") as f:
+        return f.read()
 
 
 class BloodRulesTest(unittest.TestCase):
@@ -120,23 +122,34 @@ class WorkflowTest(unittest.TestCase):
 
     def test_the_model_job_needs_no_blood_steps_but_needs_the_model_script(self):
         model = "  model:\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: actions/checkout@v7\n"
-        ci = ci_text().partition("  model:")[0] + model
-        self.assertEqual(c.check_workflow(ci + "      - run: bash scripts/install-model-tools.sh d\n      - run: bash scripts/model.sh\n"), [])
-        self.assertTrue(c.check_workflow(ci + "      - run: bash scripts/install-model-tools.sh d\n"))
+
+        def with_model(extra):
+            text = ci_text()
+            return text.replace("  model:\n" + c.job_text(text, "model"), model + extra)
+
+        self.assertEqual(c.check_workflow(with_model("      - run: bash scripts/install-model-tools.sh d\n      - run: bash scripts/model.sh\n")), [])
+        self.assertTrue(c.check_workflow(with_model("      - run: bash scripts/install-model-tools.sh d\n")))
 
     def test_a_missing_command_fails(self):
         self.assertTrue(c.check_workflow(ci_text().replace("scripts/consumers.sh", "true")))
 
-    def test_the_job_lists_must_agree(self):
+    def test_the_gate_needs_every_other_job(self):
         ci = ci_text()
-        contexts = ", ".join(f'"{j}"' for j in c.JOBS)
-        protect = f'for job in {" ".join(c.JOBS)}; do\n"contexts": [{contexts}]\n'
-        precommit = "".join(f'step "{j}"\n' for j in c.JOBS)
-        loop = f"const REQUIRED_CI_JOBS = [{contexts}];"
+        self.assertTrue(c.check_workflow(ci.replace("needs: [ci, test-loop, crap, bench, consumers, model]", "needs: [ci, crap]")))
+        self.assertTrue(c.check_workflow(ci.replace("    if: always()\n", "")))
+        self.assertTrue(c.check_workflow(ci.replace("  gate:\n", "  gate:\n    name: all\n")))
+
+    def test_the_required_check_lists_must_agree_with_the_workflow(self):
+        """Shift left: the lists in protect-main.sh and in the loop must be the required check gate."""
+        ci = ci_text()
+        protect, loop, precommit = (repo_text(p) for p in ["scripts/protect-main.sh", ".sandcastle/main.mts", "scripts/precommit.sh"])
         self.assertEqual(c.check_required_checks(ci, protect, loop, precommit), [])
-        self.assertTrue(c.check_required_checks(ci, protect.replace('"bench", ', ""), loop, precommit))
-        self.assertTrue(c.check_required_checks(ci, protect, loop, precommit.replace('step "bench"\n', "")))
-        self.assertTrue(c.check_required_checks(ci, protect, loop.replace("]", ', "extra"]'), precommit))
+        old = '"check", "lint", "test", "build", "crap", "bench", "consumers", "model"'
+        self.assertTrue(c.check_required_checks(ci, protect.replace('"contexts": ["gate"]', '"contexts": [' + old + "]"), loop, precommit))
+        self.assertTrue(c.check_required_checks(ci, protect.replace("for job in gate;", "for job in check lint;"), loop, precommit))
+        self.assertTrue(c.check_required_checks(ci, protect, loop.replace('const REQUIRED_CI_JOBS = ["gate"];', "const REQUIRED_CI_JOBS = [" + old + "];"), precommit))
+        self.assertTrue(c.check_required_checks(ci.replace("  gate:\n", "  all:\n"), protect, loop, precommit))
+        self.assertTrue(c.check_required_checks(ci, protect, loop, precommit.replace('step "bench"', 'step "other"')))
 
     def test_a_test_must_run_in_precommit_and_in_ci(self):
         self.assertEqual(c.check_test_wiring({"a_test.py"}, "python3 scripts/a_test.py", "run: python3 scripts/a_test.py"), [])

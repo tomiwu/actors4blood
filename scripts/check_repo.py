@@ -125,7 +125,12 @@ def check_text(path, text):
 
 REQUIRED_DOCS = ["README.md", "LICENSE", "GLOSSARY.md", "CLAUDE.md", "docs/PRD.md", "docs/overview.md", "docs/CODING_STANDARDS.md"]
 CI_PATH = ".github/workflows/ci.yml"
+# The checks that scripts/precommit.sh runs, in order. CI runs the same commands.
 JOBS = ["check", "lint", "test", "build", "crap", "bench", "consumers", "model"]
+# The only required check of main. The job gate succeeds only when every CI job succeeded.
+REQUIRED = ["gate"]
+WORKFLOW_JOBS = ["ci", "test-loop", "crap", "bench", "consumers", "model", "gate"]
+SHARED_CI = "uses: tomiwu/actions/.github/workflows/blood-ci.yml@v1"
 WORKFLOW_LINES = ["permissions:\n  contents: read\n", "  workflow_dispatch:\n", "  pull_request:\n"]
 JOB_STEPS = ["    runs-on: ubuntu-24.04\n", "uses: actions/checkout@v7"]
 BLOOD_STEPS = [
@@ -134,16 +139,23 @@ BLOOD_STEPS = [
     "run: bash scripts/require-clang.sh",
 ]
 JOB_COMMANDS = {
-    "check": ["blood check"],
-    "lint": ["blood lint", "python3 scripts/check_repo.py"],
-    "test": ["blood test"],
-    "build": ["scripts/build-examples.sh"],
     "crap": ["scripts/verify-crap-tools.sh", "scripts/crap.sh"],
     "bench": ["scripts/bench.sh"],
     "consumers": ["scripts/consumers.sh"],
     "model": ["scripts/install-model-tools.sh", "scripts/model.sh"],
+    "test-loop": ["npm --prefix .sandcastle run test:loop", "scripts/secret-log-test.mts"],
 }
-NO_BLOOD_JOBS = {"model"}
+# The commands of the shared workflow inputs. Each old job keeps its commands.
+SHARED_COMMANDS = [
+    'check-command: blood check',
+    'lint-command: "blood lint && python3 scripts/check_repo.py"',
+    'test-command: "blood test && python3 scripts/check_repo_test.py && python3 scripts/bench_compare_test.py && python3 scripts/bench_sh_test.py"',
+    "build-command: scripts/build-examples.sh",
+    "run-crap: false",
+    "bash scripts/require-clang.sh",
+]
+NO_BLOOD_JOBS = {"model", "test-loop", "gate"}
+GATE_RESULT = """[[ "$RESULTS" =~ ^success( success)*$ ]]"""
 FORBIDDEN_WORKFLOW = [
     (r"continue-on-error:\s*true", "continue-on-error is not allowed"),
     (r"hashFiles\(", "steps that depend on a file are not allowed"),
@@ -165,14 +177,36 @@ def job_text(text, job):
 
 
 def check_workflow(text):
-    errors = [f"{CI_PATH}: job {job} is missing" for job in JOBS if job not in job_names(text)]
+    errors = [f"{CI_PATH}: job {job} is missing" for job in WORKFLOW_JOBS if job not in job_names(text)]
+    errors += [f"{CI_PATH}: job {job} is not expected" for job in job_names(text) if job not in WORKFLOW_JOBS]
     errors += [f"{CI_PATH}: missing {line.strip()!r}" for line in WORKFLOW_LINES if line not in text]
-    errors += [f"{CI_PATH}: {message}" for pattern, message in FORBIDDEN_WORKFLOW if re.search(pattern, text, re.I | re.M)]
+    # Only the gate job may have a condition, and it must be "if: always()".
+    rest = text.replace(job_text(text, "gate"), re.sub(r"^    if: always\(\)\n", "", job_text(text, "gate"), flags=re.M))
+    errors += [f"{CI_PATH}: {message}" for pattern, message in FORBIDDEN_WORKFLOW if re.search(pattern, rest, re.I | re.M)]
+    ci = job_text(text, "ci")
+    if SHARED_CI not in ci:
+        errors.append(f"{CI_PATH}: job ci must call {SHARED_CI}")
+    errors += [f"{CI_PATH}: job ci must have {cmd!r}" for cmd in SHARED_COMMANDS if cmd not in ci]
     for job in job_names(text):
+        if job in ("ci", "gate"):
+            continue
         body = job_text(text, job)
         steps = JOB_STEPS + ([] if job in NO_BLOOD_JOBS else BLOOD_STEPS)
         errors += [f"{CI_PATH}: job {job} must have {step.strip()!r}" for step in steps if step not in body]
         errors += [f"{CI_PATH}: job {job} must run {cmd!r}" for cmd in JOB_COMMANDS.get(job, []) if cmd not in body]
+    gate = job_text(text, "gate")
+    if "gate" in job_names(text):
+        if not re.search(r"^    if: always\(\)$", gate, re.M):
+            errors.append(f"{CI_PATH}: job gate must have 'if: always()', or GitHub skips it when a needed job fails")
+        needs = re.search(r"^    needs: \[(.*)\]$", gate, re.M)
+        listed = [n.strip() for n in needs.group(1).split(",")] if needs else []
+        others = [j for j in job_names(text) if j != "gate"]
+        if sorted(listed) != sorted(others):
+            errors.append(f"{CI_PATH}: job gate needs {listed}, but the other jobs are {others}")
+        if GATE_RESULT not in gate:
+            errors.append(f"{CI_PATH}: job gate must fail unless every needed job has the result success")
+        if re.search(r"^    name:", gate, re.M):
+            errors.append(f"{CI_PATH}: job gate must not set a name, or the check name changes")
     return errors
 
 
@@ -221,18 +255,19 @@ def quoted(match):
 
 
 def check_required_checks(ci_text, protect_text, loop_text, precommit_text):
-    """The jobs of the workflow, of scripts/protect-main.sh and of scripts/precommit.sh must agree."""
-    want = job_names(ci_text)
+    """protect-main.sh and the loop must require only the gate job, and precommit must run every check."""
+    names = job_names(ci_text)
+    errors = [] if "gate" in names else [f"{CI_PATH}: job gate is missing, so there is no required check"]
     protect_jobs = PROTECT_JOBS.search(protect_text)
     found = {
-        "scripts/protect-main.sh contexts": (quoted(PROTECT_CONTEXTS.search(protect_text)), want),
-        "scripts/protect-main.sh job check": (protect_jobs.group(1).split() if protect_jobs else None, want),
-        "scripts/precommit.sh steps": (PRECOMMIT_STEP.findall(precommit_text), want),
+        "scripts/protect-main.sh contexts": quoted(PROTECT_CONTEXTS.search(protect_text)),
+        "scripts/protect-main.sh job check": protect_jobs.group(1).split() if protect_jobs else None,
+        ".sandcastle/main.mts REQUIRED_CI_JOBS": quoted(LOOP_JOBS.search(loop_text)),
     }
-    errors = [f"{name}: {have} are not the jobs of the workflow {wanted}" for name, (have, wanted) in found.items() if have != wanted]
-    loop = quoted(LOOP_JOBS.search(loop_text))
-    if loop is None or not set(loop) <= set(want):
-        errors.append(f".sandcastle/main.mts REQUIRED_CI_JOBS: {loop} is not a part of the jobs of the workflow {want}")
+    errors += [f"{name}: {have} is not the required check {REQUIRED} of the workflow" for name, have in found.items() if have != REQUIRED]
+    steps = PRECOMMIT_STEP.findall(precommit_text)
+    if steps != JOBS:
+        errors.append(f"scripts/precommit.sh steps: {steps} are not the checks {JOBS}")
     return errors
 
 

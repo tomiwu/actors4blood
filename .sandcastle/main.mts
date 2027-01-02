@@ -990,7 +990,7 @@ function notifyPrReady(url: string, issueNumber: number): void {
 }
 
 // actors4blood required Actions jobs (branch protection on main). No hardcoded foreign jobs.
-const REQUIRED_CI_JOBS = ["check", "lint", "test", "build", "crap", "bench", "consumers", "model"];
+const REQUIRED_CI_JOBS = ["gate"];
 
 function prIsMerged(url: string): boolean {
   const r = spawnSync(
