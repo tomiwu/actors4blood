@@ -1,0 +1,62 @@
+namespace actors4blood_derive_reference
+
+@derive(Eq, Show)
+struct NoteState { text: str }
+
+@derive(actors4blood.Actor)
+service Note {
+    fn clear(mut state: NoteState) -> ()
+    fn write(mut state: NoteState, text: str) -> ()
+    fn place(mut state: NoteState, text: str, line: u64, bold: bool) -> ()
+}
+
+priv fn sent(msg: Note.Msg) -> str { Note.Msg.encode(msg).ok() ?? "none" }
+
+priv fn again(text: str) -> str {
+    match Note.Msg.decode(text) {
+        .Ok(msg) => sent(msg),
+        .Err(_) => "none",
+    }
+}
+
+priv fn decode_fault(text: str) -> Option<actors4blood.MessageError> { Note.Msg.decode(text).err() }
+
+priv fn hard() -> str { "a \"q\" \\ b\n\t\u{1} é" }
+
+test "a variant without a field is a JSON string" {
+    assert sent(Note.Msg.Clear) == "\"Clear\""
+    assert again("\"Clear\"") == "\"Clear\""
+}
+
+test "a variant with fields is an object with one key" {
+    assert sent(Note.Msg.Write { text: "x" }) == "{\"Write\":{\"text\":\"x\"}}"
+    assert sent(Note.Msg.Place { text: "x", line: 2, bold: true }) == "{\"Place\":{\"text\":\"x\",\"line\":2,\"bold\":true}}"
+}
+
+test "a round trip keeps a string with quotes, backslashes and control characters" {
+    let text = sent(Note.Msg.Write { text: hard() })
+    assert again(text) == text
+    let wide = sent(Note.Msg.Place { text: hard(), line: 18446744073709551615, bold: false })
+    assert again(wide) == wide
+}
+
+test "encode borrows the message" {
+    let msg = Note.Msg.Write { text: "x" }
+    assert sent(msg) == sent(msg)
+}
+
+test "decode refuses an unknown tag" {
+    assert decode_fault("{\"Nope\":{}}") == .Some(.UnknownTag { tag: "Nope" })
+    assert decode_fault("\"Nope\"") == .Some(.UnknownTag { tag: "Nope" })
+}
+
+test "decode refuses broken JSON, a missing field and a wrong type" {
+    assert decode_fault("{") is .Some(.Malformed { .. })
+    assert decode_fault("") is .Some(.Malformed { .. })
+    assert decode_fault("7") is .Some(.Malformed { .. })
+    assert decode_fault("{\"Write\":{}}") is .Some(.Malformed { .. })
+    assert decode_fault("\"Write\"") is .Some(.Malformed { .. })
+    assert decode_fault("{\"Write\":{\"text\":4}}") is .Some(.Malformed { .. })
+    assert decode_fault("{\"Write\":{\"text\":\"x\"},\"Clear\":{}}") is .Some(.Malformed { .. })
+    assert decode_fault("{\"Place\":{\"text\":\"x\",\"line\":-1,\"bold\":true}}") is .Some(.Malformed { .. })
+}

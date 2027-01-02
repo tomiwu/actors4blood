@@ -484,7 +484,7 @@ Gives the release of the package, `0.1.0`. The CI job `consumers` calls it from 
 
 ### 3.12 Derive support in `packages/actors4blood`
 
-Issue #57 defines two derives before their code. `Actor` and `Persistent` are marker traits of the core, so a user writes `@derive(actors4blood.Actor)` and `@derive(actors4blood.Persistent)`. The core does not depend on a persistence package: both derives generate code from the core types and `std` only. The design is in section 12. The items below are the runtime side of the derives. The deriver of `Actor` is real since issue #58. The other deriver functions come with the slices #59 to #62.
+Issue #57 defines two derives before their code. `Actor` and `Persistent` are marker traits of the core, so a user writes `@derive(actors4blood.Actor)` and `@derive(actors4blood.Persistent)`. The core does not depend on a persistence package: both derives generate code from the core types and `std` only. The design is in section 12. The items below are the runtime side of the derives. The deriver of `Actor` is real since issue #58, and it makes JSON encode and decode since issue #59. The other deriver functions come with the slices #60 to #62.
 
 ```blood
 pub trait Actor
@@ -492,6 +492,18 @@ pub trait Actor
 pub trait Persistent
 
 pub enum MessageError { Malformed { at: u64 }, UnknownTag { tag: str }, HoldsReply { tag: str } }
+
+pub struct MessageWire { pub tag: str }
+
+pub fn MessageWire.open(text: str) -> MessageWire fails { MessageError }
+
+pub fn MessageWire.field<T: std.Json>(w: MessageWire, name: str) -> T fails { MessageError }
+
+pub fn MessageWire.entry<T: std.Json>(name: str, value: T) -> str
+
+pub fn MessageWire.encode(tag: str, entries: Vec<str>) -> str
+
+pub fn MessageWire.unknown(w: MessageWire) -> MessageError
 
 pub struct MigrationError { reason: str }
 
@@ -537,6 +549,7 @@ pub fn Derive.stage(kind: DeriveKind) -> DeriveStage
 |---|---|---|---|
 | `Actor`, `Persistent` | The names of the two derives. A service has at most one of them. | No operation. The deriver of each is added by its slice. | None. |
 | `MessageError` | Why JSON of a message fails. `Malformed { at }`: invalid text. `UnknownTag`: no variant has the tag. `HoldsReply`: the variant holds a `Reply` (DRV-13). | None. | Owns its fields. |
+| `MessageWire` | Helper of the generated `Msg.encode` and `Msg.decode` (ADR 0023). A program does not call it. `open` reads the externally tagged text: a JSON string, or an object with one key. `field` reads one field of the payload as `T`. `entry` writes one `"name":value` pair. `encode` joins the pairs under the tag. `unknown` is the `UnknownTag` error of a tag. | `open` and `field` give `Malformed { at }` for invalid text, a missing field or a field of the wrong type. They never trap. | `open` moves the parsed value into the wire. The others borrow. |
 | `MigrationError` | Why a user migration fails. | `reason` is text for people. | Owns its fields. |
 | `RecordError` | Why a snapshot or an event record is refused (DRV-18). `UnknownVersion`: the record is newer than `latest`. `Migration`: the migration from version `from` failed. | None. | Owns its fields. |
 | `RecordKind` | Tells `Account.migrate` what it migrates. | None. | Copy. |
@@ -1198,12 +1211,6 @@ pub fn Counter.spec(
 ) -> actors4blood.ActorSpec<CounterState, Counter.Msg>
 ```
 
-```blood
-pub fn Counter.Msg.encode(msg: Counter.Msg) -> Result<str, actors4blood.MessageError>
-
-pub fn Counter.Msg.decode(text: str) -> Result<Counter.Msg, actors4blood.MessageError>
-```
-
 Typed clients that the consumer can write by hand (optional):
 
 ```blood
@@ -1274,8 +1281,8 @@ Rules of `Actor`:
 - **DRV-9** `dead_letter` ends each `Reply` in the message with `Reply.cancel`, so `ask` fails with `Abandoned` (RPL-4, SUP-7). It never sends a value.
 - **DRV-10** A linear `Msg` is used once. A function that moves the same message into `dispatch` twice does not compile (`use_after_move`). The fixture `scripts/fixtures/reuse_message.blood` checks this in the CI job `consumers`. The slices #58 and #59 run the fixture against the generated code.
 - **DRV-11** No derive makes typed client methods (ADR 0022). The consumer writes them by hand, or builds the message and calls `Ref.tell`, `Ref.try_tell` or `Ref.ask` directly. For an operation without a `Reply`, the consumer can write `tell_<op>` and `try_tell_<op>`. For an operation with a `Reply` as its last parameter, the consumer can write `ask_<op>`. The `Reply` is not a parameter of the client. A client builds the variant and calls `Ref.tell` (with `timeout_ms`), `Ref.try_tell` or `Ref.ask`. An error of the send (`Rejected`, `AskFailure`) returns the message, as in MBX-4 and RPL-5.
-- **DRV-12** `Actor` generates `Msg.encode` and `Msg.decode`. `encode` writes the std.Json enum format and never fails for a variant without a `Reply`. Each field of such a variant is a `std.Json` type. A variant without fields is a JSON string. A variant with one or more fields is an object with one key, the variant name. `decode` reads that format. Invalid text, a missing required field or a field of the wrong type gives `Malformed { at }`. A tag that no variant has gives `UnknownTag { tag }`. Neither function panics (COD-2). `encode` borrows the message (COD-3). [pending]
-- **DRV-13** A variant with a `Reply` has no JSON. `encode` returns `Err(HoldsReply { tag })` and the caller still owns the message. `decode` of such a tag returns `Err(HoldsReply { tag })`. A `Reply` is never serialized. Tests get a `Reply` through the public `Ref.ask`: the test starts an actor and waits until it stops. Then the test calls `Ref.ask` on the stopped actor, and the `make` closure puts the `Reply` into the variant. `Ref.ask` returns `NotSent { msg, reason: Stopped }`. The test encodes this message twice through a borrow and checks that both results are `Err(HoldsReply { tag })`. Then it ends the message with `dead_letter`. Alternatively, the handler of a running actor encodes the message that it receives. Tests need no new constructor of `Reply` and no new function of `actors4blood-testkit`. [pending]
+- **DRV-12** `Actor` generates `Msg.encode` and `Msg.decode`. `encode` writes the std.Json enum format and never fails for a variant without a `Reply`. Each field of such a variant is a `std.Json` type. A variant without fields is a JSON string. A variant with one or more fields is an object with one key, the variant name. `decode` reads that format. Invalid text, a missing required field or a field of the wrong type gives `Malformed { at }`. A tag that no variant has gives `UnknownTag { tag }`. Neither function panics (COD-2). `encode` borrows the message (COD-3).
+- **DRV-13** A variant with a `Reply` has no JSON. `encode` returns `Err(HoldsReply { tag })` and the caller still owns the message. `decode` of such a tag returns `Err(HoldsReply { tag })`. A `Reply` is never serialized. Tests get a `Reply` through the public `Ref.ask`: the test starts an actor and waits until it stops. Then the test calls `Ref.ask` on the stopped actor, and the `make` closure puts the `Reply` into the variant. `Ref.ask` returns `NotSent { msg, reason: Stopped }`. The test encodes this message twice through a borrow and checks that both results are `Err(HoldsReply { tag })`. Then it ends the message with `dead_letter`. Alternatively, the handler of a running actor encodes the message that it receives. Tests need no new constructor of `Reply` and no new function of `actors4blood-testkit`.
 
 Rules of `Persistent`:
 

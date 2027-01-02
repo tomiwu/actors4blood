@@ -1,0 +1,94 @@
+namespace actors4blood
+
+priv fn used_call(mut b: std.meta.Builder, s: std.meta.Schema, path: str, move type_args: Vec<std.meta.Ty>, args: Vec<std.meta.Expr>) -> std.meta.Expr fails { std.meta.Refused } {
+    std.meta.push_expr(mut b, .Call {
+        callee: std.meta.declared_use(s, path)?, has_member: false, member: "", type_args,
+        args: args.map({ value => std.meta.CallArg { convention: .Read, value } }),
+    })
+}
+
+priv fn message_error(mut b: std.meta.Builder, s: std.meta.Schema, variant: str, tag: str) -> std.meta.Expr fails { std.meta.Refused } {
+    let fields = [std.meta.FieldInit { name: "tag", value: std.meta.str_lit(mut b, tag) }].to_vec()
+    std.meta.push_expr(mut b, .EnumInit { ty: std.meta.declared_use(s, "actors4blood.MessageError")?, type_args: [], variant: variant.clone(), fields })
+}
+
+priv fn result_ty(mut b: std.meta.Builder, s: std.meta.Schema, ok: std.meta.Ty) -> std.meta.Ty fails { std.meta.Refused } {
+    let error = used_ty(mut b, s, "actors4blood.MessageError", [])?
+    used_ty(mut b, s, "std.Result", [ok, error])?
+}
+
+priv fn entry_call(mut b: std.meta.Builder, s: std.meta.Schema, f: std.meta.Field) -> std.meta.Expr fails { std.meta.Refused } {
+    used_call(mut b, s, "actors4blood.MessageWire.entry", [f.ty], [std.meta.str_lit(mut b, f.name), std.meta.local(mut b, f.name)].to_vec())?
+}
+
+priv fn encode_arm(mut b: std.meta.Builder, s: std.meta.Schema, op: std.meta.OpSig) -> std.meta.MatchArm fails { std.meta.Refused } {
+    let fields = if has_reply(s, op) { [] } else { message_fields(op) }
+    let pat = std.meta.variant_bind_pat(mut b, std.meta.emitted_def(0), variant_name(op), "", fields)
+    if has_reply(s, op) {
+        return std.meta.arm(mut b, pat, variant_call(mut b, s, "std.Result", "Err", message_error(mut b, s, "HoldsReply", variant_name(op))?)?)
+    }
+    let entries = std.meta.push_expr(mut b, .List { items: [std.meta.ListItem.Value { expr: entry_call(mut b, s, f)? } for f in fields], clause: .None })
+    let text = used_call(mut b, s, "actors4blood.MessageWire.encode", [], [std.meta.str_lit(mut b, variant_name(op)), entries].to_vec())?
+    std.meta.arm(mut b, pat, variant_call(mut b, s, "std.Result", "Ok", text)?)
+}
+
+priv fn encode_item(mut b: std.meta.Builder, s: std.meta.Schema, ops: Vec<std.meta.OpSig>) -> std.meta.Item fails { std.meta.Refused } {
+    let arms = [encode_arm(mut b, s, op)? for op in ops]
+    .Fn {
+        name: "${std.meta.def_info(s, s.target).name}.Msg.encode",
+        params: [std.meta.ParamSig { name: "msg", ty: std.meta.push_ty(mut b, .Emitted { item: 0 }), convention: .Read, attrs: [], refined: .None }],
+        return_type: result_ty(mut b, s, std.meta.push_ty(mut b, .Str))?,
+        needs: [],
+        overflow: .Default,
+        body: std.meta.match_expr(mut b, std.meta.param(mut b, 0), arms),
+    }
+}
+
+priv fn field_read(mut b: std.meta.Builder, s: std.meta.Schema, f: std.meta.Field) -> std.meta.Expr fails { std.meta.Refused } {
+    let call = used_call(mut b, s, "actors4blood.MessageWire.field", [f.ty], [std.meta.local(mut b, "wire"), std.meta.str_lit(mut b, f.name)].to_vec())?
+    std.meta.push_expr(mut b, .Propagate { value: call })
+}
+
+priv fn built_message(mut b: std.meta.Builder, s: std.meta.Schema, op: std.meta.OpSig) -> std.meta.Expr fails { std.meta.Refused } {
+    let inits = message_fields(op).map({ f => std.meta.FieldInit { name: f.name.clone(), value: std.meta.local(mut b, f.name) } })
+    let msg = std.meta.push_expr(mut b, .EnumInit { ty: std.meta.emitted_def(0), type_args: [], variant: variant_name(op), fields: inits })
+    variant_call(mut b, s, "std.Result", "Ok", msg)?
+}
+
+priv fn decode_arm(mut b: std.meta.Builder, s: std.meta.Schema, op: std.meta.OpSig) -> std.meta.MatchArm fails { std.meta.Refused } {
+    let pat = std.meta.str_pat(mut b, variant_name(op))
+    if has_reply(s, op) {
+        return std.meta.arm(mut b, pat, variant_call(mut b, s, "std.Result", "Err", message_error(mut b, s, "HoldsReply", variant_name(op))?)?)
+    }
+    let body = built_message(mut b, s, op)?
+    let fields = message_fields(op)
+    fields.reverse()
+    for f in fields {
+        let value = field_read(mut b, s, f)?
+        body = std.meta.let_expr(mut b, f.name, f.ty, value, body)
+    }
+    std.meta.arm(mut b, pat, body)
+}
+
+priv fn decode_body(mut b: std.meta.Builder, s: std.meta.Schema, ops: Vec<std.meta.OpSig>) -> std.meta.Expr fails { std.meta.Refused } {
+    let unknown = used_call(mut b, s, "actors4blood.MessageWire.unknown", [], [std.meta.local(mut b, "wire")].to_vec())?
+    let fallback = std.meta.arm(mut b, std.meta.wild_pat(mut b), variant_call(mut b, s, "std.Result", "Err", unknown)?)
+    let arms = [decode_arm(mut b, s, op)? for op in ops]
+    arms.push(fallback)
+    let tag = std.meta.field_expr(mut b, std.meta.local(mut b, "wire"), "tag")
+    let open = std.meta.push_expr(mut b, .Propagate { value: used_call(mut b, s, "actors4blood.MessageWire.open", [], [std.meta.param(mut b, 0)].to_vec())? })
+    let opened = std.meta.let_expr(mut b, "wire", used_ty(mut b, s, "actors4blood.MessageWire", [])?, open, std.meta.match_expr(mut b, tag, arms))
+    let error = std.meta.arm(mut b, std.meta.bind_pat(mut b, "error"), variant_call(mut b, s, "std.Result", "Err", std.meta.local(mut b, "error"))?)
+    std.meta.push_expr(mut b, .Try { body: opened, arms: [error].to_vec(), pass_on: false })
+}
+
+priv fn decode_item(mut b: std.meta.Builder, s: std.meta.Schema, ops: Vec<std.meta.OpSig>) -> std.meta.Item fails { std.meta.Refused } {
+    .Fn {
+        name: "${std.meta.def_info(s, s.target).name}.Msg.decode",
+        params: [std.meta.ParamSig { name: "text", ty: std.meta.push_ty(mut b, .Str), convention: .Read, attrs: [], refined: .None }],
+        return_type: result_ty(mut b, s, std.meta.push_ty(mut b, .Emitted { item: 0 }))?,
+        needs: [],
+        overflow: .Default,
+        body: decode_body(mut b, s, ops)?,
+    }
+}

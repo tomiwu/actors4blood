@@ -128,10 +128,28 @@ test "contract DRV-11: a typed client sends one variant, and a refused message c
     }
 }
 
-priv fn encode_error(move msg: Counter.Msg) -> Option<actors4blood.MessageError> {
-    let error = Counter.Msg.encode(msg).err()
-    Counter.dead_letter(move msg)
-    error
+priv fn encoded(msg: Counter.Msg) -> Result<str, actors4blood.MessageError> { Counter.Msg.encode(msg) }
+
+priv fn decoded_add(text: str) -> Option<u64> {
+    match move Counter.Msg.decode(text) {
+        .Ok(.Add { n }) => .Some(n),
+        .Ok(other) => {
+            Counter.dead_letter(move other)
+            .None
+        },
+        .Err(_) => .None,
+    }
+}
+
+priv fn decoded_reset(text: str) -> bool {
+    match move Tally.Msg.decode(text) {
+        .Ok(.Reset) => true,
+        .Ok(other) => {
+            Tally.dead_letter(move other)
+            false
+        },
+        .Err(_) => false,
+    }
 }
 
 priv fn decode_error(text: str) -> Option<actors4blood.MessageError> {
@@ -144,14 +162,49 @@ priv fn decode_error(text: str) -> Option<actors4blood.MessageError> {
     }
 }
 
-test "contract DRV-12: JSON of a message uses the std.Json enum format [pending]" {
-    assert encode_error(Counter.Msg.Add { n: 4 }) == .Some(.UnknownTag { tag: "NotImplemented" })
-    assert decode_error("{\"Add\":{\"n\":4}}") == .Some(.UnknownTag { tag: "NotImplemented" })
+priv fn encoded_twice(move msg: Counter.Msg) -> (Result<str, actors4blood.MessageError>, Result<str, actors4blood.MessageError>) {
+    let first = encoded(msg)
+    let second = encoded(msg)
+    Counter.dead_letter(move msg)
+    (first, second)
 }
 
-test "contract DRV-13: a variant with a Reply has no JSON [pending]" {
-    assert encode_error(Counter.Msg.Add { n: 4 }) == .Some(.UnknownTag { tag: "NotImplemented" })
-    assert decode_error("{\"Get\":{}}") == .Some(.UnknownTag { tag: "NotImplemented" })
+priv fn held() -> Result<str, actors4blood.MessageError> { .Err(.HoldsReply { tag: "Get" }) }
+
+priv fn replies_twice(r: actors4blood.Ref<Counter.Msg>) -> Option<(Result<str, actors4blood.MessageError>, Result<str, actors4blood.MessageError>)> needs { std.tasks.Tasks } {
+    match move actors4blood.Ref.ask<Counter.Msg, u64>(r, { move reply => Counter.Msg.Get { reply } }, 5000) {
+        .Ok(_) => .None,
+        .Err(.NotSent { msg, reason: _ }) => .Some(encoded_twice(move msg)),
+        .Err(.Unanswered { error: _ }) => .None,
+    }
+}
+
+test "contract DRV-12: JSON of a message uses the std.Json enum format" {
+    let add = Counter.Msg.Add { n: 4 }
+    assert encoded(add) == .Ok("{\"Add\":{\"n\":4}}")
+    assert encoded(add) == .Ok("{\"Add\":{\"n\":4}}")
+    Counter.dead_letter(move add)
+    let reset = Tally.Msg.Reset
+    assert Tally.Msg.encode(reset) == .Ok("\"Reset\"")
+    Tally.dead_letter(move reset)
+    assert decoded_add("{\"Add\":{\"n\":4}}") == .Some(4)
+    assert decoded_reset("\"Reset\"")
+    assert decode_error("{\"Nope\":{}}") == .Some(.UnknownTag { tag: "Nope" })
+    assert decode_error("{") is .Some(.Malformed { .. })
+    assert decode_error("{\"Add\":{}}") is .Some(.Malformed { .. })
+    assert decode_error("{\"Add\":{\"n\":\"4\"}}") is .Some(.Malformed { .. })
+}
+
+test "contract DRV-13: a variant with a Reply has no JSON" {
+    provide { std.tasks.PoolTasks, actors4blood.EventSink.Discard } {
+        match stopped_ref() {
+            .Some(gone) => { assert replies_twice(gone) == .Some((held(), held())) },
+            .None => { assert false },
+        }
+    }
+    assert decode_error("\"Get\"") == .Some(.HoldsReply { tag: "Get" })
+    assert decode_error("{\"Get\":{}}") == .Some(.HoldsReply { tag: "Get" })
+    assert decode_error("{\"Get\":{\"reply\":1}}") == .Some(.HoldsReply { tag: "Get" })
 }
 
 priv fn decided(state: AccountState, move cmd: Account.Cmd) -> Option<Vec<Account.Event>> needs { Account } {

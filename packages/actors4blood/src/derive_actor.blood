@@ -1,7 +1,9 @@
 namespace actors4blood
 
-@deriver(derive_actor, outputs: ["enum {T}.Msg", "fn {T}.dispatch", "fn {T}.dead_letter", "fn {T}.handle", "fn {T}.spec"],
-    uses: [std.Result, actors4blood.Reply, actors4blood.Reply.cancel, actors4blood.Next, actors4blood.ActorError, actors4blood.ActorSpec, actors4blood.ActorSpec.new])
+@deriver(derive_actor, outputs: ["enum {T}.Msg", "fn {T}.dispatch", "fn {T}.dead_letter", "fn {T}.handle", "fn {T}.spec", "fn {T}.Msg.encode", "fn {T}.Msg.decode"],
+    uses: [std.Result, actors4blood.Reply, actors4blood.Reply.cancel, actors4blood.Next, actors4blood.ActorError, actors4blood.ActorSpec, actors4blood.ActorSpec.new,
+        actors4blood.MessageError, actors4blood.MessageWire, actors4blood.MessageWire.open, actors4blood.MessageWire.field, actors4blood.MessageWire.entry,
+        actors4blood.MessageWire.encode, actors4blood.MessageWire.unknown])
 pub trait Actor { }
 
 priv fn refuse(reason: str) -> std.meta.Refused { std.meta.Refused { field: "", reason: reason.clone() } }
@@ -221,5 +223,5 @@ priv fn derive_actor(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta
     let b = std.meta.builder(s)
     let linear = ops.any({ op => has_reply(s, op) })
     let msg = std.meta.Item.Type { name: "${info.name}.Msg", linear, variants: ops.map({ op => msg_variant(op) }) }
-    std.meta.items(b, [msg, dispatch_item(mut b, s, ops), dead_letter_item(mut b, s, ops)?, handle_item(mut b, s, ops)?, spec_item(mut b, s, ops)?])
+    std.meta.items(b, [msg, dispatch_item(mut b, s, ops), dead_letter_item(mut b, s, ops)?, handle_item(mut b, s, ops)?, spec_item(mut b, s, ops)?, encode_item(mut b, s, ops)?, decode_item(mut b, s, ops)?])
 }

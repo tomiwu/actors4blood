@@ -1,0 +1,41 @@
+namespace actors4blood
+
+priv fn opened_tag(text: str) -> Option<str> { (try MessageWire.open(text)).ok().map({ move w => w.tag.clone() }) }
+
+priv fn opened_error(text: str) -> Option<MessageError> { (try MessageWire.open(text)).err() }
+
+priv fn field_of(text: str, name: str) -> Result<u64, MessageError> {
+    match try MessageWire.open(text) {
+        .Ok(w) => try MessageWire.field<u64>(w, name),
+        .Err(e) => .Err(e),
+    }
+}
+
+test "open reads a string tag and an object with one key" {
+    assert opened_tag("\"Reset\"") == .Some("Reset")
+    assert opened_tag("{\"Add\":{\"n\":4}}") == .Some("Add")
+}
+
+test "open refuses broken text, a number, an empty object and an object with two keys" {
+    assert opened_error("{") is .Some(.Malformed { .. })
+    assert opened_error("4") == .Some(.Malformed { at: 0 })
+    assert opened_error("{}") == .Some(.Malformed { at: 0 })
+    assert opened_error("{\"A\":1,\"B\":2}") == .Some(.Malformed { at: 0 })
+}
+
+test "field reads one field and refuses a missing field, a wrong type and a missing payload" {
+    assert field_of("{\"Add\":{\"n\":4}}", "n") == .Ok(4)
+    assert field_of("{\"Add\":{\"n\":4}}", "m") == .Err(.Malformed { at: 0 })
+    assert field_of("{\"Add\":{\"n\":\"4\"}}", "n") is .Err(.Malformed { .. })
+    assert field_of("\"Add\"", "n") == .Err(.Malformed { at: 0 })
+}
+
+test "entry and encode write the externally tagged format" {
+    assert MessageWire.entry<u64>("n", 4) == "\"n\":4"
+    assert MessageWire.encode("Reset", []) == "\"Reset\""
+    assert MessageWire.encode("Add", ["\"n\":4", "\"m\":5"].to_vec()) == "{\"Add\":{\"n\":4,\"m\":5}}"
+}
+
+test "unknown names the tag" {
+    assert MessageWire.unknown(MessageWire { tag: "Nope", payload: .None }) == .UnknownTag { tag: "Nope" }
+}

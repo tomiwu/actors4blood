@@ -1,0 +1,33 @@
+namespace actors4blood
+
+pub struct MessageWire { pub tag: str, priv payload: Option<std.json.Value> }
+
+priv fn malformed(at: u64) -> MessageError { .Malformed { at } }
+
+priv fn bad_json(e: std.json.Bad) -> MessageError { malformed(std.json.Bad.offset(e)) }
+
+priv fn tagged(move v: std.json.Value) -> MessageWire fails { MessageError } {
+    match move v {
+        .Str { value } => MessageWire { tag: value.clone(), payload: .None },
+        .Object { keys, values } if keys.len() == 1 && values.len() == 1 => MessageWire { tag: keys[0].clone(), payload: .Some(values[0].clone()) },
+        _ => fail malformed(0),
+    }
+}
+
+pub fn MessageWire.open(text: str) -> MessageWire fails { MessageError } {
+    tagged(std.json.decode<std.json.Value>(text) catch { e => fail bad_json(e) })?
+}
+
+pub fn MessageWire.field<T: std.Json>(w: MessageWire, name: str) -> T fails { MessageError } {
+    let .Some(body) = w.payload.clone() else { fail malformed(0) }
+    let got = body.get(name) catch { _ => fail malformed(0) }
+    std.json.decode<T>(std.json.encode(got)) catch { e => fail bad_json(e) }
+}
+
+pub fn MessageWire.entry<T: std.Json>(name: str, value: T) -> str { "${std.json.encode(name)}:${std.json.encode(value)}" }
+
+pub fn MessageWire.encode(tag: str, entries: Vec<str>) -> str {
+    if entries.is_empty() { std.json.encode(tag) } else { "{${std.json.encode(tag)}:{${std.text.join(entries, ",")}}}" }
+}
+
+pub fn MessageWire.unknown(w: MessageWire) -> MessageError { .UnknownTag { tag: w.tag.clone() } }

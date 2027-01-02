@@ -14,12 +14,6 @@ pub layer Counter.Live: Counter {
     fn get(state: CounterState, move reply: actors4blood.Reply<u64>) -> () { let _ = actors4blood.Reply.send<u64>(move reply, state.count) }
 }
 
-priv fn stub_message() -> actors4blood.MessageError { .UnknownTag { tag: "NotImplemented" } }
-
-pub fn Counter.Msg.encode(msg: Counter.Msg) -> Result<str, actors4blood.MessageError> { .Err(stub_message()) }
-
-pub fn Counter.Msg.decode(text: str) -> Result<Counter.Msg, actors4blood.MessageError> { .Err(stub_message()) }
-
 pub fn Counter.tell_add(
     r: actors4blood.Ref<Counter.Msg>, n: u64, timeout_ms: u64,
 ) -> Result<(), actors4blood.Rejected<Counter.Msg>> {
