@@ -20,8 +20,8 @@ priv fn valid(c: TcpConfig) -> bool {
 
 priv fn refused(counts: std.sync.Mutex<Counts>) -> () { counts.with({ c => c.report.refused = c.report.refused + 1 }) }
 
-priv fn open_outbox(queue: std.sync.Channel<std.bytes.Bytes>) -> Option<u64> {
-    match move std.hot.try_box_new_shared<std.sync.Sink<std.bytes.Bytes>>(queue.sink()) {
+priv fn open_outbox<T: std.Portable + std.Storable>(queue: std.sync.Channel<T>) -> Option<u64> {
+    match move std.hot.try_box_new_shared<std.sync.Sink<T>>(queue.sink()) {
         .Ok(tap) => .Some(tap),
         .Err(sink) => {
             std.sync.Sink.release(move sink)
@@ -30,8 +30,8 @@ priv fn open_outbox(queue: std.sync.Channel<std.bytes.Bytes>) -> Option<u64> {
     }
 }
 
-priv fn enqueue(tap: u64, move frame: std.bytes.Bytes) -> Result<(), NetError> {
-    let sent = std.hot.try_with_box<std.sync.Sink<std.bytes.Bytes>, Result<(), NetError>>(tap, { s =>
+priv fn enqueue<T: std.Portable + std.Storable>(tap: u64, move frame: T) -> Result<(), NetError> {
+    let sent = std.hot.try_with_box<std.sync.Sink<T>, Result<(), NetError>>(tap, { s =>
         match move s.try_send(move frame) {
             .Ok(_) => .Ok(()),
             .Err(.Full { item: _ }) => .Err(.Overloaded),
@@ -109,8 +109,8 @@ priv fn write_loop(fd: std.os.Fd, queue: std.sync.Channel<std.bytes.Bytes>, coun
     }
 }
 
-priv fn close_outbox(tap: u64, move queue: std.sync.Channel<std.bytes.Bytes>) -> () {
-    if std.hot.try_box_take<std.sync.Sink<std.bytes.Bytes>>(tap) is .Some(sink) { std.sync.Sink.release(move sink) }
+priv fn close_outbox<T: std.Portable + std.Storable>(tap: u64, move queue: std.sync.Channel<T>) -> () {
+    if std.hot.try_box_take<std.sync.Sink<T>>(tap) is .Some(sink) { std.sync.Sink.release(move sink) }
     std.sync.Channel.release(move queue)
 }
 

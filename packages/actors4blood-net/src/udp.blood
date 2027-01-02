@@ -1,22 +1,48 @@
 namespace actors4blood_net
 
-pub linear struct UdpSocket { priv tap: u64, priv port: u16 }
+@derive(Copy, Eq, Show)
+pub struct UdpSocket { priv tap: u64, priv port: u16 }
 
-pub fn Udp.bind<A: std.Portable + std.Storable, M: std.Portable + std.Storable, C: actors4blood.Codec<M>>(
-    addr: std.sys.SocketAddr, codec: C, target: actors4blood.Ref<A>, wrap: fn(move Datagram<M>) -> A,
-) -> Result<UdpSocket, NetError> needs { std.sys.Net, std.tasks.Tasks } {
-    .Err(.NotImplemented)
+priv fn run_pumps<A: std.Portable + std.Storable + std.Shareable, M: std.Portable + std.Storable + std.Shareable, C: actors4blood.Codec<M> + std.Shareable, R: ?Discard>(
+    fd: std.os.Fd, queue: std.sync.Channel<Datagram<std.bytes.Bytes>>, socket: UdpSocket, w: DatagramWire<A, C>, wrap: fn(move Datagram<M>) -> A,
+    counts: std.sync.Mutex<Counts>, body: |UdpSocket| -> R from {},
+) -> R from {} needs { std.sys.Net, std.tasks.Tasks } {
+    scope {
+        let writer = fork { send_loop(fd, queue, counts) }
+        let reader = fork { recv_loop<A, M, C>(fd, w, wrap, counts) }
+        let result = body(socket)
+        std.sync.Channel.close(queue)
+        std.tasks.Task.join_ok(move writer)
+        std.tasks.Task.cancel(move reader)
+        result
+    }
+}
+
+pub fn Udp.bind<A: std.Portable + std.Storable + std.Shareable, M: std.Portable + std.Storable + std.Shareable, C: actors4blood.Codec<M> + std.Shareable, R: ?Discard>(
+    addr: std.sys.SocketAddr, move codec: C, target: actors4blood.Ref<A>, wrap: fn(move Datagram<M>) -> A, body: |UdpSocket| -> R from {},
+) -> Result<(R, NetReport), NetError> needs { std.sys.Net, std.tasks.Tasks } {
+    let (fd, port) = open_socket(addr)?
+    let .Some((queue, tap)) = open_queue() else {
+        std.sys.Net.close_quiet(move fd)
+        return .Err(.Io)
+    }
+    let counts = std.sync.Mutex.new(new_counts())
+    let result = run_pumps<A, M, C, R>(fd, queue, UdpSocket { tap, port }, DatagramWire { codec, target }, wrap, counts, body)
+    close_outbox(tap, move queue)
+    std.sys.Net.close_quiet(move fd)
+    .Ok((result, std.sync.Mutex.into_inner(move counts).report))
 }
 
 pub fn UdpSocket.try_send_to<M, C: actors4blood.Codec<M>>(
     s: UdpSocket, codec: C, peer: std.sys.SocketAddr, move msg: M,
 ) -> Result<(), Unsent<M>> {
-    .Err(Unsent { msg, error: .NotImplemented })
+    match encode_datagram(codec, msg) {
+        .Err(error) => .Err(Unsent { msg, error }),
+        .Ok(body) => match enqueue(s.tap, Datagram { peer, msg: body }) {
+            .Ok(_) => .Ok(()),
+            .Err(error) => .Err(Unsent { msg, error }),
+        },
+    }
 }
 
 pub fn UdpSocket.port(s: UdpSocket) -> u16 { s.port }
-
-pub fn UdpSocket.close(move s: UdpSocket) -> Result<NetReport, NetError> needs { std.tasks.Tasks } {
-    let UdpSocket { tap: _, port: _ } = move s
-    .Err(.NotImplemented)
-}

@@ -1,0 +1,73 @@
+namespace actors4blood_net
+
+priv const MAX_DATAGRAM: u64 = 65507
+
+priv struct DatagramWire<A, C> { codec: C, target: actors4blood.Ref<A> }
+
+priv fn encode_datagram<M, C: actors4blood.Codec<M>>(codec: C, msg: M) -> Result<std.bytes.Bytes, NetError> {
+    let body = actors4blood.Codec.encode(codec, msg).map_err({ move e => match e { .Malformed { at } => NetError.Malformed { at } } })?
+    if body.len() > MAX_DATAGRAM { .Err(.FrameTooLarge) } else { .Ok(body) }
+}
+
+priv fn hand_over<A: std.Portable + std.Storable, M: std.Portable + std.Storable>(
+    target: actors4blood.Ref<A>, counts: std.sync.Mutex<Counts>, move msg: A,
+) -> () {
+    match actors4blood.Ref.try_tell(target, move msg) {
+        .Ok(_) => counts.with({ c => c.report.frames_in = c.report.frames_in + 1 }),
+        .Err(_) => refused(counts),
+    }
+}
+
+priv fn take_datagram<A: std.Portable + std.Storable + std.Shareable, M: std.Portable + std.Storable + std.Shareable, C: actors4blood.Codec<M> + std.Shareable>(
+    w: DatagramWire<A, C>, wrap: fn(move Datagram<M>) -> A, counts: std.sync.Mutex<Counts>, info: std.sys.DatagramInfo, body: [u8],
+) -> () {
+    match decoded<M, C>(w.codec, body) {
+        .Ok(msg) => hand_over<A, M>(w.target, counts, wrap(Datagram { peer: info.addr, msg })),
+        .Err(_) => refused(counts),
+    }
+}
+
+priv fn recv_loop<A: std.Portable + std.Storable + std.Shareable, M: std.Portable + std.Storable + std.Shareable, C: actors4blood.Codec<M> + std.Shareable>(
+    fd: std.os.Fd, w: DatagramWire<A, C>, wrap: fn(move Datagram<M>) -> A, counts: std.sync.Mutex<Counts>,
+) -> () needs { std.sys.Net } {
+    let buf = std.bytes.Bytes.with_capacity(MAX_DATAGRAM)
+    loop {
+        buf.clear()
+        match try std.sys.Net.recv_from(fd, mut buf, MAX_DATAGRAM) {
+            .Ok(info) => take_datagram<A, M, C>(w, wrap, counts, info, buf.view_of()),
+            .Err(_) => break,
+        }
+    }
+}
+
+priv fn send_loop(fd: std.os.Fd, queue: std.sync.Channel<Datagram<std.bytes.Bytes>>, counts: std.sync.Mutex<Counts>) -> ()
+    needs { std.sys.Net } {
+    while (try queue.recv()) is .Ok(d) {
+        match try std.sys.Net.send_to(fd, d.peer, d.msg.view_of()) {
+            .Ok(_) => counts.with({ c => c.report.frames_out = c.report.frames_out + 1 }),
+            .Err(_) => refused(counts),
+        }
+    }
+}
+
+priv fn open_socket(addr: std.sys.SocketAddr) -> Result<(std.os.Fd, u16), NetError> needs { std.sys.Net } {
+    let fd = (try std.sys.bind_udp(addr)).map_err({ move _e => NetError.Io })?
+    match try std.sys.Net.local_port(fd) {
+        .Ok(port) => .Ok((fd, port)),
+        .Err(_) => {
+            std.sys.Net.close_quiet(move fd)
+            .Err(.Io)
+        },
+    }
+}
+
+priv fn open_queue() -> Option<(std.sync.Channel<Datagram<std.bytes.Bytes>>, u64)> {
+    let queue = std.sync.Channel.new<Datagram<std.bytes.Bytes>>(DEFAULT_OUT_CAPACITY)
+    match open_outbox(queue) {
+        .Some(tap) => .Some((queue, tap)),
+        .None => {
+            std.sync.Channel.release(move queue)
+            .None
+        },
+    }
+}

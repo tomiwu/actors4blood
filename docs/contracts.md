@@ -617,7 +617,7 @@ A protobuf codec (`pkg/proto`, `bproto`) is a later `impl Codec<M>` in its own p
 - The tests run now in the CI job `test` with `blood test`, and in `bash scripts/precommit.sh`. No step skips them.
 - A test whose name ends with `[pending]` checks that the stub still returns `NotImplemented`. When a rule has no stub, the test checks that the behavior is still missing. It passes today, and it fails when the implementation is there. The implementation issue of the module then replaces the body with the real check of the rule and removes `[pending]` from the name.
 - A pending test of the testkit calls the testkit API of its rule. The test makes the call in the `body` of `System.run`.
-- A pending test of a v0.2 package calls the stub of its rule. A unit test of `actors4blood-net` uses a fake handler. A loopback test of TCP binds 127.0.0.1 with port 0 (ADR 0016).
+- A pending test of a v0.2 package calls the stub of its rule. A unit test of `actors4blood-net` uses a fake handler. A loopback test of TCP or UDP binds 127.0.0.1 with port 0 (ADR 0016, ADR 0017).
 - A test without `[pending]` checks the real behavior now.
 - `scripts/check_contracts.py` runs in the CI job `lint` (through `scripts/check_repo.py`). It fails when a rule of this document has no test, when a test names no rule, when a `pub` item and this document differ, or when the public signatures changed without a new ADR.
 
@@ -805,13 +805,13 @@ pub fn version() -> str
 
 ## 10. Package `packages/actors4blood-net`
 
-Network adapters. Namespace `actors4blood_net`. Version 0.2.0. It depends on the core package. It needs the capability `.Net`, so a user grants `.Net` in `Dep { caps }` (see `scripts/consumers.sh`). A function that opens a socket declares `needs { std.sys.Net, std.tasks.Tasks }`. Blood 0.0.30 `std.sys` has TCP (`listen`, `accept`, `connect`, `send`, `recv`) and UDP (`bind_udp`, `dial_udp`). A unit test uses a fake handler. A loopback test of TCP binds 127.0.0.1 with port 0 (ADR 0016).
+Network adapters. Namespace `actors4blood_net`. Version 0.2.0. It depends on the core package. It needs the capability `.Net`, so a user grants `.Net` in `Dep { caps }` (see `scripts/consumers.sh`). A function that opens a socket declares `needs { std.sys.Net, std.tasks.Tasks }`. Blood 0.0.30 `std.sys` has TCP (`listen`, `accept`, `connect`, `send`, `recv`) and UDP (`bind_udp`, `dial_udp`). A unit test uses a fake handler. A loopback test of TCP or UDP binds 127.0.0.1 with port 0 (ADR 0016, ADR 0017).
 
 Decisions for Blood 0.0.30:
 
 - **A socket reader is a pump task, not an actor.** A stored handler `fn` carries no `needs`, so an actor handler cannot call `Net.recv`. The library function (`Tcp.serve`, `Tcp.connect` or `Udp.bind`) holds `needs { std.sys.Net, std.tasks.Tasks }` and starts pump tasks. A reader pump reads bytes, cuts frames, decodes each frame with the `Codec<M>`, and sends the result to the target actor as a message: `Ref.tell(target, wrap(Inbound...), ...)`. `wrap` is a captureless function that turns `Inbound<M>` into the message type `A` of the target. The target actor only handles messages. A pump task is the only place that waits.
 - **Blocking I/O stays out of the actor workers.** A pump task runs outside the workers of `System.run`, so a slow socket never delays an actor. A pump task that waits holds one OS thread (Q19, about 253 tasks). A connection has two pumps (reader and writer), and the accept loop has one. `TcpConfig.max_connections` (default 32) keeps the total below the limit. The core `blocking` context stays for actors that need long computation.
-- **Scoped pumps (ADR 0016).** A pump task cannot outlive the call that starts it, because a task belongs to a `scope`. So `Tcp.serve` and `Tcp.connect` take the body of the program as a closure. The pumps run while the body runs, and stop when it returns. The pure items (`Framing`, `FrameDecoder`) do not change. `Udp.bind` keeps its stub signature until its own issue.
+- **Scoped pumps (ADR 0016).** A pump task cannot outlive the call that starts it, because a task belongs to a `scope`. So `Tcp.serve` and `Tcp.connect` take the body of the program as a closure. The pumps run while the body runs, and stop when it returns. The pure items (`Framing`, `FrameDecoder`) do not change. `Udp.bind` takes the body in the same way (ADR 0017).
 - **Write path.** `Connection.try_send` encodes the message on the caller, and puts the bytes in a bounded queue. A writer pump takes the bytes and calls `Net.send`. `try_send` never waits, so an actor handler can call it.
 - **Read path and back-pressure.** The pump keeps a message that the target refuses, and reads no more bytes until the target accepts it. The TCP window then slows the sender. A UDP datagram cannot be slowed, so the pump counts a refused datagram in `NetReport.refused`.
 
@@ -876,19 +876,18 @@ pub fn Connection.close(move c: Connection) -> ()
 
 pub fn Listener.port(l: Listener) -> u16
 
-pub linear struct UdpSocket { priv tap: u64, priv port: u16 }
+pub struct UdpSocket { priv tap: u64, priv port: u16 }
 
-pub fn Udp.bind<A: std.Portable + std.Storable, M: std.Portable + std.Storable, C: actors4blood.Codec<M>>(
-    addr: std.sys.SocketAddr, codec: C, target: actors4blood.Ref<A>, wrap: fn(move Datagram<M>) -> A,
-) -> Result<UdpSocket, NetError> needs { std.sys.Net, std.tasks.Tasks }
+pub fn Udp.bind<A: std.Portable + std.Storable + std.Shareable, M: std.Portable + std.Storable + std.Shareable, C: actors4blood.Codec<M> + std.Shareable, R: ?Discard>(
+    addr: std.sys.SocketAddr, move codec: C, target: actors4blood.Ref<A>, wrap: fn(move Datagram<M>) -> A,
+    body: |UdpSocket| -> R from {},
+) -> Result<(R, NetReport), NetError> needs { std.sys.Net, std.tasks.Tasks }
 
 pub fn UdpSocket.try_send_to<M, C: actors4blood.Codec<M>>(
     s: UdpSocket, codec: C, peer: std.sys.SocketAddr, move msg: M,
 ) -> Result<(), Unsent<M>>
 
 pub fn UdpSocket.port(s: UdpSocket) -> u16
-
-pub fn UdpSocket.close(move s: UdpSocket) -> Result<NetReport, NetError> needs { std.tasks.Tasks }
 
 pub fn version() -> str
 ```
@@ -919,11 +918,10 @@ pub fn version() -> str
 | `Connection.try_send` | Encodes a message and queues the frame. Never waits. | `Err(Unsent)` returns the message with `Overloaded` (queue full), `Closed`, or `Malformed` (the codec refused it) (**NET-10**). | Borrows the codec. Moves the message. |
 | `Connection.close` | Closes the connection after the writer has written the queued frames. | The target gets `Closed { reason: Cancelled }`. | Consumes the handle. |
 | `Listener.port` | Gives the port that the listener uses. | Useful when the address has port 0. | Borrows the listener. |
-| `UdpSocket` | A bound UDP socket with one reader pump and one writer pump. | Ends with `UdpSocket.close`. | Linear. |
-| `Udp.bind` | Binds `addr`, and starts the pumps. Each datagram is one frame, without framing. | Post: each datagram goes to `target` through `wrap` as `Datagram<M>` (**NET-12**). | As `Tcp.serve`. |
-| `UdpSocket.try_send_to` | Encodes a message, and queues a datagram for `peer`. Never waits. | As `Connection.try_send` (**NET-13**). | Borrows the socket and the codec. Moves the message. |
+| `UdpSocket` | The handle of a bound UDP socket with one reader pump and one writer pump, for the body of `Udp.bind`. | After the body returns, a send fails with `Closed`. | Copy. |
+| `Udp.bind` | Binds `addr`, starts the reader and writer pumps, and runs `body` with the handle. Each datagram is one message, without framing. A datagram is at most 65507 bytes. | Post: `Ok((result, report))` after `body` has returned, the writer has written the queued datagrams, and the pumps have ended. Each datagram goes to `target` through `wrap` as `Datagram<M>` (**NET-12**, **NET-14**). A bind failure gives `Io`. | As `Tcp.serve`. |
+| `UdpSocket.try_send_to` | Encodes a message, and queues a datagram for `peer`. Never waits. | As `Connection.try_send`, with `FrameTooLarge` for a datagram above 65507 bytes (**NET-13**). | Borrows the socket and the codec. Moves the message. |
 | `UdpSocket.port` | Gives the bound port. | None. | Borrows the socket. |
-| `UdpSocket.close` | Stops the pumps, and waits for them. | Post: no pump task runs (**NET-14**). | Consumes the socket. |
 | `version` | The release of the package, `0.2.0`. | None. | None. |
 
 - **NET-1** `Framing.encode` with `LengthPrefixed` gives 4 bytes of big-endian length and then the codec bytes. With `Lines` it gives the codec bytes and `\n`. It borrows the message. A frame that is longer than `max_len` gives `FrameTooLarge`. A codec error gives `Malformed`.
@@ -931,15 +929,15 @@ pub fn version() -> str
 - **NET-3** A frame that the codec refuses ends the decoding: `error` is `Some(Malformed { at })`, and `messages` holds every message that came before the frame. No message is lost and nothing traps.
 - **NET-4** A frame that is longer than `max_len` gives `error: Some(FrameTooLarge)` when its length is known (`LengthPrefixed`) or when the pending bytes pass `max_len` (`Lines`). The decoder never holds more than `max_len` bytes of one frame plus the length field.
 - **NET-5** `TcpConfig.standard(framing)` has `max_connections` 32 and `out_capacity` 64.
-- **NET-6** `Tcp.serve` and `Tcp.connect` start pump tasks, and run the body while the pumps run. `Udp.bind` starts pump tasks, and returns. No handler waits on a socket. `max_connections` 0 or above 100, and `out_capacity` 0, give `InvalidConfig` and start no task.
+- **NET-6** `Tcp.serve` and `Tcp.connect` start pump tasks, and run the body while the pumps run. `Udp.bind` starts pump tasks, and runs the body while they run. No handler waits on a socket. `max_connections` 0 or above 100, and `out_capacity` 0, give `InvalidConfig` and start no task.
 - **NET-7** For one connection the target gets `Opened` first, then each `Message` in the order of the bytes, then `Closed` exactly once. A client connection from `Tcp.connect` has no `Opened`.
 - **NET-8** The pump sends each message with `Ref.tell`. A message that the target refuses stays in the pump. The pump reads no more bytes until the target takes the message. When the connection ends, the pump counts the held message in `NetReport.refused`. No message is dropped without a count.
 - **NET-9** The accept loop closes each connection above `max_connections` before it sends `Opened`. The peer sees the close. The target sees nothing, and the report counts the connection in `NetReport.refused`.
 - **NET-10** `Connection.try_send` does not wait. It returns `Err(Unsent { msg, error })` with the same message: `Overloaded` when the queue is full, `Closed` when the connection has closed, and `Malformed { at }` when the codec refuses the message. Each queued frame is written, or counted when the connection fails first.
 - **NET-11** When the body of `Tcp.serve` or `Tcp.connect` returns, the accept loop stops. A client connection writes its queued frames first. Each open connection then closes, and the target gets `Closed { reason: Cancelled }`. The result has `frames_in`, `frames_out` and `refused` (the messages that the target refused, and the refused connections). No pump task runs after the call returns.
-- **NET-12** `Udp.bind` gives each datagram to the target as one `Datagram { peer, msg }`. The pump sends with `Ref.try_tell`. A datagram that the target refuses, or that the codec refuses, is counted in `NetReport.refused`.
-- **NET-13** `UdpSocket.try_send_to` does not wait. It returns the message in `Unsent` like **NET-10**.
-- **NET-14** `UdpSocket.close` stops the pumps, and returns the report. No pump task runs after it returns.
+- **NET-12** `Udp.bind` gives each datagram to the target as one `Datagram { peer, msg }`, where `peer` is the sender. The pump sends with `Ref.try_tell`. A datagram that the target refuses, or that the codec refuses (`Malformed`), is counted in `NetReport.refused`. The pump goes on with the next datagram, and nothing traps.
+- **NET-13** `UdpSocket.try_send_to` does not wait. It returns the message in `Unsent` like **NET-10**: `Overloaded`, `Closed`, `Malformed`, or `FrameTooLarge` for a datagram above 65507 bytes.
+- **NET-14** When the body of `Udp.bind` returns, the writer writes the queued datagrams, the reader stops, and the socket closes. The result has `frames_in`, `frames_out` and `refused`. No pump task runs after the call returns.
 - The net package adds no event type. The core events of the target actor show each message that the pump sent.
 - A later TLS or WebSocket adapter is a new package. It does not change these items.
 

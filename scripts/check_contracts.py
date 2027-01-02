@@ -27,7 +27,7 @@ PENDING_CALLS = {
         "NET-4": ["FrameDecoder.feed"], "NET-6": ["Tcp.serve", "Tcp.connect"], "NET-7": ["Tcp.serve"],
         "NET-8": ["Tcp.connect"], "NET-9": ["Tcp.serve"], "NET-10": ["Connection.try_send"],
         "NET-11": ["Tcp.serve"], "NET-12": ["Udp.bind"], "NET-13": ["UdpSocket.try_send_to"],
-        "NET-14": ["UdpSocket.close"],
+        "NET-14": ["Udp.bind"],
     },
     "packages/actors4blood-agents": {
         "AGT-2": ["Agent.spawn"], "AGT-3": ["Agent.spawn"], "AGT-5": ["Agent.tell"], "AGT-6": ["Agent.tell"],
