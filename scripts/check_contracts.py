@@ -9,6 +9,8 @@ ADR = re.compile(r"docs/adr/(\d{4})-[\w-]+\.md")
 CONTRACT_ID = re.compile(r"\*\*([A-Z]{3}-\d+)\*\*")
 TEST_ID = re.compile(r'^test "contract ([A-Z]{3}-\d+): ', re.M)
 TEST_NAME = re.compile(r'^test "([^"]*)"', re.M)
+PENDING = re.compile(r"\[pending\]")
+STUB_MARKER = re.compile(r"\bNotImplemented\b")
 TESTKIT_PENDING_CALLS = [
     "Probe.spawn", "Probe.expect", "Probe.close", "run_until_idle(", "EventLog.take(",
 ]
@@ -182,10 +184,23 @@ def pending_api_errors(package, files):
     return [f"{package}: contract tests must call {name.rstrip('(')}" for name in TESTKIT_PENDING_CALLS if name not in text]
 
 
+def check_stub_markers(texts):
+    """When a package has no pending contract test, its library source must not keep NotImplemented."""
+    errors = []
+    for package in PACKAGES:
+        files = source_files(texts, package)
+        tests = "\n".join(t for p, t in files.items() if p.endswith("_contract_tests.blood"))
+        if PENDING.search(tests):
+            continue
+        errors += [f"{p}: NotImplemented stays after the contract tests of {package} are real"
+                   for p, t in files.items() if not p.endswith("_tests.blood") and STUB_MARKER.search(t)]
+    return errors
+
+
 def check(texts):
     if "docs/contracts.md" not in texts:
         return ["docs/contracts.md: is missing"]
-    return check_signatures(texts) + check_adr(texts) + check_tests(texts)
+    return check_signatures(texts) + check_adr(texts) + check_tests(texts) + check_stub_markers(texts)
 
 
 if __name__ == "__main__":

@@ -1,7 +1,7 @@
 namespace actors4blood
 
 @derive(Copy, Eq, Show)
-pub enum CodecError { Malformed { at: u64 }, NotImplemented }
+pub enum CodecError { Malformed { at: u64 } }
 
 pub trait Codec<M> {
     fn encode(c: Self, msg: M) -> Result<std.bytes.Bytes, CodecError>
@@ -11,14 +11,15 @@ pub trait Codec<M> {
 @derive(Copy, Eq, Show)
 pub struct JsonCodec { pretty: bool }
 
-priv fn text_of<M: std.Json>(c: JsonCodec, msg: M) -> str {
+priv fn json_text<M: std.Json>(c: JsonCodec, msg: M) -> str {
     if c.pretty { std.json.encode_pretty(msg) } else { std.json.encode(msg) }
 }
 
 impl<M: std.Json> Codec<M> for JsonCodec {
-    fn encode(c: JsonCodec, msg: M) -> Result<std.bytes.Bytes, CodecError> { .Ok(std.bytes.Bytes.from_vec(std.bytes.of_str(text_of(c, msg)))) }
+    fn encode(c: JsonCodec, msg: M) -> Result<std.bytes.Bytes, CodecError> {
+        .Ok(std.bytes.Bytes.from_vec(std.bytes.of_str(json_text(c, msg))))
+    }
     fn decode(c: JsonCodec, bytes: [u8]) -> Result<M, CodecError> {
-        let decoded: Result<M, std.json.Bad> = try std.json.decode_bytes<M>(bytes)
-        decoded.map_err({ move bad => CodecError.Malformed { at: bad.offset() } })
+        (try std.json.decode_bytes<M>(bytes)).map_err({ move bad => .Malformed { at: bad.offset() } })
     }
 }

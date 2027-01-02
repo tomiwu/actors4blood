@@ -237,6 +237,14 @@ class ContractsTest(unittest.TestCase):
             "    run_until_idle(mut sys)\n    EventLog.take()\n}\n")
         self.assertEqual(k.check_tests(texts), [])
 
+    def test_a_real_contract_test_refuses_the_stub_marker(self):
+        leftover = contract_texts()
+        self.assertTrue(k.check_stub_markers(leftover))
+        pending = {**leftover, "packages/p/src/p_contract_tests.blood": 'test "contract AAA-1: rule [pending]" { }\n'}
+        self.assertEqual(k.check_stub_markers(pending), [])
+        done = {**leftover, "packages/p/src/a.blood": SRC.replace(", NotImplemented", "")}
+        self.assertEqual(k.check_stub_markers(done), [])
+
 
 class StubRulesTest(unittest.TestCase):
     def test_library_code_must_not_panic_or_trap(self):

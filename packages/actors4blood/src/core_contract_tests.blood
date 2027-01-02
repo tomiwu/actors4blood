@@ -631,7 +631,9 @@ priv struct Wire { id: u64, label: str }
 
 priv fn wire() -> Wire { Wire { id: 9, label: "x" } }
 
-priv fn json_text(bytes: std.bytes.Bytes) -> str { bytes.to_str() ?? "" }
+priv fn owned_wire(bytes: std.bytes.Bytes) -> Result<Wire, CodecError> {
+    Codec.decode(JsonCodec { pretty: false }, bytes.view_of())
+}
 
 test "contract COD-1: the JSON codec decodes what it encodes" {
     let c = JsonCodec { pretty: false }
@@ -650,5 +652,5 @@ test "contract COD-3: encode borrows the message and decode returns an owned val
     let msg = wire()
     let .Ok(bytes) = Codec.encode(c, msg) else { assert false; return }
     assert msg == wire()
-    assert json_text(bytes) == "{\"id\":9,\"label\":\"x\"}"
+    assert owned_wire(bytes) == .Ok(wire())
 }

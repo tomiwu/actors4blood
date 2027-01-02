@@ -440,7 +440,7 @@ pub layer EventSink.Discard: EventSink
 ### 3.10 Codec interface (`codec.blood`)
 
 ```blood
-pub enum CodecError { Malformed { at: u64 }, NotImplemented }
+pub enum CodecError { Malformed { at: u64 } }
 
 pub trait Codec<M> {
     fn encode(c: Self, msg: M) -> Result<std.bytes.Bytes, CodecError>

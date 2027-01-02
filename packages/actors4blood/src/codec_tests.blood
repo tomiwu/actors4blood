@@ -58,7 +58,11 @@ test "decode of empty bytes reports Malformed" {
 
 test "decode of bytes that are not UTF-8 reports Malformed" {
     let decoded: Result<Memo, CodecError> = Codec.decode(plain_codec(), [0xffu8, 0xfe])
-    assert decoded is .Err(.Malformed { .. })
+    assert decoded == .Err(.Malformed { at: 0 })
+}
+
+test "decode of text after a JSON value reports Malformed" {
+    assert memo_bad_offset("{\"id\":7,\"text\":\"\",\"tags\":[]} x") is .Some(_)
 }
 
 test "encode leaves the message with the caller" {
