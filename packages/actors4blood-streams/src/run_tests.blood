@@ -1,5 +1,6 @@
 namespace actors4blood_streams
 
+@derive(Copy, Eq, Show)
 priv struct Adder { }
 
 impl Folder<u64, u64> for Adder {
@@ -38,7 +39,8 @@ priv fn stopped(move r: Running) -> bool needs { std.tasks.Tasks } {
 priv fn ended_with(move started: Result<Running, NotStarted<u64, Identity, Collect<u64>>>, error: StreamError) -> bool
     needs { std.tasks.Tasks } {
     match move started {
-        .Err(refused) => refused.error == error && refused.source.items == numbers(),
+        .Err(refused) => refused.error == error && refused.source.items == numbers() && refused.stage == Identity { } &&
+            Collect.close(refused.sink) == Collected { delivered: [], released: [] },
         .Ok(r) => stopped(move r),
     }
 }
@@ -60,7 +62,8 @@ priv fn refuses_other_types(mut sys: actors4blood.System) -> bool needs { std.ta
     match move run_with<Identity, Fold<u64, Adder>>(
         mut sys, "numbers", Identity { }, Fold.new(Adder { }, 0), StreamConfig.standard(),
     ) {
-        .Err(refused) => refused.error == .SpawnFailed && refused.source.items == numbers(),
+        .Err(refused) => refused.error == .SpawnFailed && refused.source.items == numbers() && refused.stage == Identity { } &&
+            Fold.close(refused.sink) == 0,
         .Ok(r) => stopped(move r),
     }
 }
@@ -115,7 +118,7 @@ priv fn filters_and_counts(mut sys: actors4blood.System, stage: TestStage) -> bo
     let sink = Collect.new<u64>()
     match run_with<TestStage, Collect<u64>>(mut sys, "numbers", stage, sink.clone(), StreamConfig { capacity: 2 }) {
         .Ok(r) => settled(mut sys, move r) == .Some(StreamReport { total: 6, delivered: 3, filtered: 3, released: 0 }) &&
-            Collect.close(sink) == Collected { delivered: [1, 3, 5], released: [] }
+            Collect.close(sink) == Collected { delivered: [1, 3, 5], released: [] },
         .Err(_) => false,
     }
 }
@@ -198,11 +201,38 @@ priv fn refuses_when_full(mut sys: actors4blood.System, target: actors4blood.Ref
     Sink.each(ToRef { target }, 1u64) == .Ok(()) && Sink.each(ToRef { target }, 2u64) == .Err(2)
 }
 
+priv fn full_target_releases(mut sys: actors4blood.System, target: actors4blood.Ref<u64>, tape: u64) -> bool
+    needs { std.tasks.Tasks, actors4blood.EventSink } {
+    actors4blood.Ref.try_tell(target, 0u64).is_ok() &&
+        match run_with<Identity, ToRef<u64>>(mut sys, "numbers", Identity { }, ToRef { target }, StreamConfig { capacity: 2 }) {
+            .Ok(r) => match settled(mut sys, move r) {
+                .Some(report) => report.total == 6 && report.filtered == 0 && report.delivered + report.released == 6 &&
+                    report.released > 0 && std.hot.with_box<Vec<u64>, bool>(tape, { log =>
+                        log.len() == report.delivered + 1 && log[0] == 0
+                    }),
+                .None => false,
+            },
+            .Err(_) => false,
+        }
+}
+
 priv fn folds_in_order(mut sys: actors4blood.System) -> bool needs { std.tasks.Tasks, actors4blood.EventSink } {
     let sink = Fold.new(Adder { }, 0u64)
     match run_with<Identity, Fold<u64, Adder>>(mut sys, "numbers", Identity { }, sink.clone(), StreamConfig { capacity: 2 }) {
         .Ok(r) => settled(mut sys, move r) == .Some(StreamReport { total: 6, delivered: 6, filtered: 0, released: 0 }) &&
             Fold.close(sink) == 21,
+        .Err(_) => false,
+    }
+}
+
+priv fn fold_skips_released(mut sys: actors4blood.System) -> bool needs { std.tasks.Tasks, actors4blood.EventSink } {
+    let sink = Fold.new(Adder { }, 0u64)
+    match run_with<Identity, Fold<u64, Adder>>(mut sys, "numbers", Identity { }, sink.clone(), StreamConfig { capacity: 2 }) {
+        .Ok(r) => {
+            signal_cancel(r)
+            settled(mut sys, move r) == .Some(StreamReport { total: 6, delivered: 0, filtered: 0, released: 6 }) &&
+                Fold.close(sink) == 0
+        },
         .Err(_) => false,
     }
 }
@@ -248,8 +278,10 @@ priv fn failed_run(mut sys: actors4blood.System, stage: TestStage) -> bool needs
 }
 
 priv fn cancel_times_out(mut sys: actors4blood.System) -> bool needs { std.tasks.Tasks, actors4blood.EventSink } {
-    match run_with<Identity, Collect<u64>>(mut sys, "numbers", Identity { }, Collect.new<u64>(), StreamConfig.standard()) {
-        .Ok(r) => Running.cancel(move r) == .Err(.Timeout) && actors4blood.System.run_ready(mut sys) is .Some(_),
+    let sink = Collect.new<u64>()
+    match run_with<Identity, Collect<u64>>(mut sys, "numbers", Identity { }, sink.clone(), StreamConfig.standard()) {
+        .Ok(r) => Running.cancel(move r) == .Err(.Timeout) && actors4blood.System.run_ready(mut sys) is .Some(_) &&
+            Collect.close(sink) == Collected { delivered: [], released: numbers() },
         .Err(_) => false,
     }
 }

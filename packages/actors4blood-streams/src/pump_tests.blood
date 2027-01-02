@@ -157,6 +157,20 @@ test "a Complete that the full buffer refuses stays to send and the pump keeps r
     }
 }
 
+priv fn cancel_stops_emit(mut sys: actors4blood.System, pump: actors4blood.Ref<Upstream>, tape: u64) -> bool {
+    grant(mut sys, pump, 2) && tape_is(tape, elements([1, 2])) &&
+        actors4blood.Ref.try_tell(pump, Upstream.Cancel).is_ok() && actors4blood.System.run_ready(mut sys) is .Some(_) &&
+        tape_is(tape, [
+            Downstream.Element { value: 1 }, Downstream.Element { value: 2 }, Downstream.Cancelled { filtered: 0 },
+        ]) && actors4blood.Ref.try_tell(pump, Upstream.Demand { n: 1 }).is_err()
+}
+
+test "a cancel stops the pump, releases no more elements to the subscriber, and sends Cancelled last" {
+    provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } {
+        assert with_pump([1, 2, 3, 4], StreamConfig { capacity: 2 }, cancel_stops_emit)
+    }
+}
+
 test "a spawned pump keeps a refused element and sends it after the next demand" {
     provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } {
         assert with_pump([1, 2, 3, 4, 5, 6], StreamConfig { capacity: 2 }, spawned_full_buffer)

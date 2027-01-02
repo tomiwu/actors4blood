@@ -19,16 +19,26 @@ priv fn deliver<B: std.Storable, K: Sink<B> + std.Storable>(mut l: Landing<K>, m
     }
 }
 
-priv fn send_end(tap: u64, move end: Result<StreamReport, StreamError>) -> () {
+priv fn claimed_tap(tap: u64) -> Option<(
+    std.hot.BoxLease<std.sync.Sink<Result<StreamReport, StreamError>>>,
+    std.sync.Sink<Result<StreamReport, StreamError>>,
+)> {
     let key = std.hot.box_key<std.sync.Sink<Result<StreamReport, StreamError>>>()
-    match move std.hot.try_box_lease<std.sync.Sink<Result<StreamReport, StreamError>>>(tap, key) {
-        .Claimed(claimed) => {
-            let (lease, sink) = move claimed
-            let _ = sink.try_send(move end)
-            std.hot.box_restore(move lease, move sink)
-        },
-        .Busy | .Invalid => (),
+    while true {
+        match move std.hot.try_box_lease<std.sync.Sink<Result<StreamReport, StreamError>>>(tap, key) {
+            .Claimed(claimed) => { return .Some(move claimed) },
+            .Busy => { },
+            .Invalid => { break },
+        }
     }
+    .None
+}
+
+priv fn send_end(tap: u64, move end: Result<StreamReport, StreamError>) -> () {
+    let .Some(claimed) = claimed_tap(tap) else { return }
+    let (lease, sink) = move claimed
+    let _ = sink.try_send(move end)
+    std.hot.box_restore(move lease, move sink)
 }
 
 priv fn report_of<K: std.Storable>(l: Landing<K>, filtered: u64) -> StreamReport {

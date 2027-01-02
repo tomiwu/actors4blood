@@ -36,5 +36,5 @@ priv fn hold_step<P: std.Storable, M>(
 }
 
 priv fn no_hold<P: std.Storable>() -> Result<Hold<P>, actors4blood.ActorError> {
-    .Err(actors4blood.ActorError { reason: "a stage gets its state from spawn_with" })
+    .Err(actors4blood.ActorError { reason: "a stream actor gets its state from spawn_with" })
 }

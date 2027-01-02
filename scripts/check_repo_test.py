@@ -56,12 +56,26 @@ class BloodRulesTest(unittest.TestCase):
         self.assertTrue(c.check_blood(path, busy, "actors4blood_testkit"))
         self.assertEqual(c.check_blood(path, retry, "actors4blood_testkit"), [])
 
+    def test_a_busy_stream_box_must_not_share_the_invalid_path(self):
+        path = "packages/actors4blood-streams/src/landing.blood"
+        busy = "namespace actors4blood_streams\nfn f() { match x { .Busy | .Invalid => () } }\n"
+        retry = "namespace actors4blood_streams\nfn f() { match x { .Busy => { }, .Invalid => () } }\n"
+        self.assertTrue(c.check_blood(path, busy, "actors4blood_streams"))
+        self.assertEqual(c.check_blood(path, retry, "actors4blood_streams"), [])
+
     def test_a_probe_box_must_be_shared(self):
         path = "packages/actors4blood-testkit/src/probe.blood"
         local = "namespace actors4blood_testkit\nfn f() { let _ = std.hot.try_box_new<u64>(1) }\n"
         shared = "namespace actors4blood_testkit\nfn f() { let _ = std.hot.try_box_new_shared<u64>(1) }\n"
         self.assertTrue(c.check_blood(path, local, "actors4blood_testkit"))
         self.assertEqual(c.check_blood(path, shared, "actors4blood_testkit"), [])
+
+    def test_a_stream_box_must_be_shared(self):
+        path = "packages/actors4blood-streams/src/run.blood"
+        local = "namespace actors4blood_streams\nfn f() { let _ = std.hot.try_box_new<u64>(1) }\n"
+        shared = "namespace actors4blood_streams\nfn f() { let _ = std.hot.try_box_new_shared<u64>(1) }\n"
+        self.assertTrue(c.check_blood(path, local, "actors4blood_streams"))
+        self.assertEqual(c.check_blood(path, shared, "actors4blood_streams"), [])
 
     def test_the_package_of_a_file_is_the_nearest_manifest(self):
         manifests = {"a/": 'Package { name: "outer" }', "a/b/": 'Package {\n    name: "inner"\n}'}

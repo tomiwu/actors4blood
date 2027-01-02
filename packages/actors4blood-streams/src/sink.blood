@@ -24,19 +24,17 @@ pub fn Collect.new<T: std.Storable>() -> Collect<T> {
 
 pub fn Collect.close<T: std.Storable>(move c: Collect<T>) -> Collected<T> { std.hot.box_into_inner<Collected<T>>(c.cell) }
 
-priv fn collected_with<T: std.Storable>(cell: u64, move c: Collected<T>) -> () { std.hot.box_put<Collected<T>>(cell, c) }
-
 impl<T: std.Portable + std.Storable> Sink<T> for Collect<T> {
     fn each(s: Collect<T>, move t: T) -> Result<(), T> {
         let c = std.hot.box_take<Collected<T>>(s.cell)
         c.delivered.push(t)
-        collected_with(s.cell, move c)
+        std.hot.box_put<Collected<T>>(s.cell, move c)
         .Ok(())
     }
     fn release(s: Collect<T>, move t: T) -> () {
         let c = std.hot.box_take<Collected<T>>(s.cell)
         c.released.push(t)
-        collected_with(s.cell, move c)
+        std.hot.box_put<Collected<T>>(s.cell, move c)
     }
 }
 

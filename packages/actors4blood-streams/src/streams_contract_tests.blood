@@ -109,6 +109,7 @@ test "contract STR-17: a collect sink keeps the delivered and the released eleme
 test "contract STR-18: a fold sink folds each delivered element in order" {
     provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } {
         assert on_run<Identity, Fold<u64, Adder>>(folds_in_order)
+        assert on_run<Identity, Fold<u64, Adder>>(fold_skips_released)
     }
 }
 
@@ -116,6 +117,7 @@ test "contract STR-19: a sink that sends to an actor delivers every element in o
     provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } {
         assert on_tape(16, sends_in_order)
         assert on_tape(1, refuses_when_full)
+        assert on_tape(1, full_target_releases)
         assert on_run<Identity, Refusing>(refused_is_released)
     }
 }

@@ -97,8 +97,12 @@ def check_blood(path, text, package):
         (package and NAMESPACE.findall(code)[:1] != [package], f"the namespace must be {package}"),
         (path.endswith("actors4blood-testkit/src/probe.blood") and BUSY_AS_INVALID.search(code),
          "a Busy probe box must retry, not take the Invalid path"),
+        ("actors4blood-streams/" in path and not path.endswith("_tests.blood") and BUSY_AS_INVALID.search(code),
+         "a Busy stream box must retry, not take the Invalid path"),
         (path.endswith("actors4blood-testkit/src/probe.blood") and THREAD_BOX.search(code),
          "a probe box must be shared, because a worker thread leases it"),
+        ("actors4blood-streams/" in path and not path.endswith("_tests.blood") and THREAD_BOX.search(code),
+         "a stream box must be shared, because a worker thread leases it"),
     ]
     return [f"{path}: {message}" for failed, message in rules if failed]
 
