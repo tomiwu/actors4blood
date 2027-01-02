@@ -51,6 +51,8 @@ jobs:
         run: python3 scripts/check_repo_test.py
       - name: Test the benchmark comparison
         run: python3 scripts/bench_compare_test.py
+      - name: Test that a failed benchmark step prints its error
+        run: python3 scripts/bench_sh_test.py
       - uses: actions/setup-node@v7
         with:
           node-version: 22
