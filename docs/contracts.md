@@ -717,7 +717,7 @@ pub linear struct Running {
     priv report: std.sync.Channel<Result<StreamReport, StreamError>>,
 }
 
-pub linear enum Waited { Done { report: StreamReport }, Pending { running: Running } }
+pub enum Waited { Done { report: StreamReport }, Pending { running: Running } }
 
 pub fn StreamConfig.standard() -> StreamConfig
 
@@ -772,7 +772,7 @@ pub fn version() -> str
 | `StreamReport` | The count of the elements at the end. `total` is the number of elements of the source. `delivered` counts the elements that `Sink.each` took. | `total = delivered + filtered + released` (**STR-8**). | Copy. |
 | `NotStarted<A, S, K>` | A run that did not start. It returns the source, the stage and the sink with the reason. | The values are the ones that the caller gave. | Returns the ownership. |
 | `Running` | A started stream. | Ends with `Running.cancel` or with `Waited.Done` from `Running.wait`. | Linear. |
-| `Waited` | The result of a wait. `Done` has the report. `Pending` gives the handle back. | `Pending` means that the stream runs. | Linear. `Pending` moves the handle back. |
+| `Waited` | The result of a wait. `Done` has the report. `Pending` gives the handle back. | `Pending` means that the stream runs. | Holds a linear `Running` in `Pending`, so the compiler still tracks it. `Pending` moves the handle back. Not sealed: a user outside the package matches `Done` and `Pending` (ADR 0018). |
 | `StreamConfig.standard` | A configuration with `DEFAULT_STREAM_CAPACITY`. | It cannot fail. | Returns a new value. |
 | `Stream.enlist` | Adds the roles `<name>.pump` and `<name>.sink` for the element types `A` and `B`, the stage type `S` and the sink type `K` to a roster. | Call it in the roster function of each system that runs a stream with this name. | Borrows the roster. |
 | `Stream.run` | Starts the pump and the sink actor, and grants the first demand. | Pre: the roster has `Stream.enlist<A, B, S, K>` for `name`, and `config.capacity` is at least 1. Post: `Ok(running)`: the stream runs. `Err(n)`: no actor runs, and `n` holds the source, the stage and the sink. | Moves the source, the stage and the sink. Borrows the system for the call. |

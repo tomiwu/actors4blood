@@ -14,7 +14,7 @@ pub linear struct Running {
     priv report: std.sync.Channel<Result<StreamReport, StreamError>>,
 }
 
-pub linear enum Waited { Done { report: StreamReport }, Pending { running: Running } }
+pub enum Waited { Done { report: StreamReport }, Pending { running: Running } }
 
 pub fn Stream.enlist<
     A: std.Portable + std.Storable, B: std.Portable + std.Storable,

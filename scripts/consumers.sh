@@ -121,6 +121,74 @@ SOURCE
   echo "consumer ok: a probe reads a message"
 }
 
+# Issue #82: a project outside the streams package matches both variants of the result of Running.wait.
+consume_wait() {
+  local app="$tmp/consumer-wait" source="file://$repo"
+  mkdir -p "$app/src"
+  cat > "$app/package.blood" <<MANIFEST
+Package {
+    name: "consumer"
+    src: "src"
+    entry: "consumer.main"
+    toolchain: "0.0.30"
+    caps: [.Stdio, .Scheduler]
+    deps: [
+        Dep { name: "actors4blood", source: .Git { url: "$source", rev: "$rev", path: "packages/actors4blood" }, caps: [.Scheduler] }
+        Dep { name: "actors4blood_streams", source: .Git { url: "$source", rev: "$rev", path: "packages/actors4blood-streams" }, caps: [.Scheduler] }
+    ]
+}
+MANIFEST
+  cat > "$app/src/main.blood" <<'SOURCE'
+namespace consumer
+
+priv fn numbers() -> Vec<u64> { [1, 2, 3] }
+
+priv fn roster(mut r: actors4blood.Roster) -> () {
+    actors4blood_streams.Stream.enlist<u64, u64, actors4blood_streams.Identity, actors4blood_streams.Collect<u64>>(mut r, "numbers")
+}
+
+priv fn finish(mut sys: actors4blood.System, move w: Result<actors4blood_streams.Waited, actors4blood_streams.StreamError>) -> str
+    needs { std.tasks.Tasks } {
+    match move w {
+        .Ok(.Pending { running }) => {
+            let _ = actors4blood.System.run_ready(mut sys)
+            match actors4blood_streams.Running.wait(move running, 10) {
+                .Ok(.Done { report }) => "pending then done ${report.delivered}",
+                .Ok(.Pending { running: again }) => {
+                    let _ = actors4blood_streams.Running.cancel(move again)
+                    "pending twice"
+                },
+                .Err(_) => "failed",
+            }
+        },
+        .Ok(.Done { report: _ }) => "done at once",
+        .Err(_) => "failed",
+    }
+}
+
+priv fn stream(mut sys: actors4blood.System) -> str needs { std.tasks.Tasks, actors4blood.EventSink } {
+    let source = actors4blood_streams.Source { items: numbers() }
+    let sink = actors4blood_streams.Collect.new<u64>()
+    match actors4blood_streams.Stream.run<u64, u64, actors4blood_streams.Identity, actors4blood_streams.Collect<u64>>(
+        mut sys, "numbers", source, actors4blood_streams.Identity { }, sink.clone(), actors4blood_streams.StreamConfig.standard(),
+    ) {
+        .Ok(r) => finish(mut sys, actors4blood_streams.Running.wait(move r, 1)),
+        .Err(_) => "not started",
+    }
+}
+
+pub fn main() fails { std.sys.IoError } {
+    provide { std.sys.Host, std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } {
+        let (line, _) = actors4blood.System.run(actors4blood.SystemConfig.standard(1, 1), roster, stream) ?? return
+        std.sys.Stdio.write_out("${line}\n")?
+    }
+}
+SOURCE
+  (cd "$app" && blood pkg lock >/dev/null && blood check && blood build consumer.main -o "$app/consumer")
+  [ "$("$app/consumer")" = "pending then done 3" ] || { echo "the wait consumer printed a wrong answer" >&2; exit 1; }
+  echo "consumer ok: a wait result matches Pending and Done"
+}
+
 count=0
 for pkg in "$ROOT"/packages/*/package.blood; do
   consume "packages/$(basename "$(dirname "$pkg")")"
@@ -128,6 +196,7 @@ for pkg in "$ROOT"/packages/*/package.blood; do
 done
 [ "$count" -gt 0 ] || { echo "no package found" >&2; exit 1; }
 consume_probe
+consume_wait
 refuse_lost Reply "send(move h, 1u64)"
 refuse_lost Shared "release(move h)"
 refuse_lost Chunked "release(move h)"
