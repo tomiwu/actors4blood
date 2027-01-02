@@ -1,40 +1,250 @@
 namespace actors4blood_agents
 
-priv fn roster(mut r: actors4blood.Roster) -> () { Agent.enlist<u64, u64>(mut r, "agent") }
+@derive(Copy, Eq, Show)
+priv struct Msg { tap: u64, n: u64 }
 
-priv fn on_system(check: (mut actors4blood.System) -> bool) -> bool needs { std.tasks.Tasks, actors4blood.EventSink } {
+@derive(Copy, Eq, Show)
+priv enum Mode { Sum, Echo, Mute, Listen, Relay, Fork, Quit, Bounce, Watch, Fail }
+
+priv struct Bot { mode: Mode, friend: str, tap: u64, total: u64 }
+
+priv fn note(tap: u64, n: u64) -> () { let _ = with_cell<Vec<u64>, ()>(tap, { mut book => book.push(n) }) }
+
+priv fn seen(tap: u64) -> Vec<u64> { with_cell<Vec<u64>, Vec<u64>>(tap, { mut book => book.clone() }) ?? [] }
+
+priv fn send_to(to: str, tap: u64, n: u64) -> Outgoing<Msg> { Outgoing { to: to.clone(), body: Msg { tap, n } } }
+
+priv fn outcome(move bot: Bot, move send: Vec<Outgoing<Msg>>, move answer: Option<Msg>, next: AgentNext) -> Outcome<Bot, Msg> {
+    Outcome { state: bot, send, answer, next }
+}
+
+priv fn react(move bot: Bot, from: str, m: Msg, asked: bool) -> Outcome<Bot, Msg> {
+    let tap = bot.tap
+    let friend = bot.friend.clone()
+    match bot.mode {
+        .Sum => {
+            bot.total = bot.total + m.n
+            note(tap, bot.total)
+            let answer = if asked { Option.Some(Msg { tap, n: bot.total }) } else { Option.None<Msg> }
+            outcome(move bot, [], answer, .Continue)
+        },
+        .Echo => outcome(move bot, [], if asked { Option.Some(Msg { tap, n: m.n + 1 }) } else { Option.None<Msg> }, .Continue),
+        .Mute | .Watch => {
+            note(tap, m.n)
+            outcome(move bot, [], .None, .Continue)
+        },
+        .Listen => {
+            note(tap, m.n * 100 + from.len())
+            outcome(move bot, [], .None, .Continue)
+        },
+        .Relay => {
+            note(tap, m.n)
+            outcome(move bot, [send_to(friend, tap, m.n + 1)], .None, .Continue)
+        },
+        .Fork => outcome(move bot, [send_to(friend, tap, m.n + 1), send_to(friend, tap, m.n + 2)], .None, .Continue),
+        .Quit => {
+            note(tap, m.n)
+            outcome(move bot, [], .None, .Stop)
+        },
+        .Fail => outcome(move bot, [], .None, .Continue),
+        .Bounce => {
+            note(tap, m.n)
+            outcome(move bot, [send_to(friend, tap, m.n + 1)], .None, .Stop)
+        },
+    }
+}
+
+impl Behavior<Msg> for Bot {
+    fn step(move s: Bot, move input: Input<Msg>) -> Result<Outcome<Bot, Msg>, actors4blood.ActorError> {
+        match move input {
+            .Message { from: _, body: _, wants_answer: _ } if s.mode == .Fail => .Err(actors4blood.ActorError { reason: "fail" }),
+            .Message { from, body, wants_answer } => .Ok(react(move s, from, body, wants_answer)),
+            .Undelivered { to: _, body, reason: _ } => {
+                note(s.tap, body.n + 1000)
+                .Ok(outcome(move s, [], .None, .Continue))
+            },
+        }
+    }
+
+    fn lost(move body: Msg) -> () { note(body.tap, body.n + 5000) }
+
+    fn stopped(notice: actors4blood.StopNotice) -> Option<Msg> {
+        .Some(Msg { tap: 0, n: notice.actor.value * 10 + if notice.reason == .Requested { 1 } else { 0 } })
+    }
+}
+
+priv fn roster(mut r: actors4blood.Roster) -> () { Agent.enlist<Bot, Msg>(mut r, "bot") }
+
+priv fn bot(move name: str, mode: Mode, friend: str, tap: u64) -> AgentSpec<Bot, Msg> {
+    AgentSpec { name, role: "bot", budget: Budget.standard(), state: Bot { mode, friend: friend.clone(), tap, total: 0 } }
+}
+
+priv fn limited(move spec: AgentSpec<Bot, Msg>, max_turns: u64) -> AgentSpec<Bot, Msg> {
+    AgentSpec { budget: Budget { max_turns }, ..spec }
+}
+
+priv fn notebook() -> u64 {
+    match move std.hot.try_box_new_shared<Vec<u64>>([]) {
+        .Ok(tap) => tap,
+        .Err(_) => 0,
+    }
+}
+
+priv fn spawned(mut sys: actors4blood.System, d: Directory<Msg>, move spec: AgentSpec<Bot, Msg>) -> Option<actors4blood.Ref<Envelope<Msg>>>
+    needs { actors4blood.EventSink } {
+    (try Agent.spawn<Bot, Msg>(mut sys, d, move spec)).ok()
+}
+
+priv fn start(mut sys: actors4blood.System, d: Directory<Msg>, move spec: AgentSpec<Bot, Msg>) -> bool
+    needs { actors4blood.EventSink } {
+    spawned(mut sys, d, move spec) is .Some(_)
+}
+
+priv fn found_as(d: Directory<Msg>, name: str, r: actors4blood.Ref<Envelope<Msg>>) -> bool {
+    Directory.lookup<Msg>(d, name).map({ move found => found.id() == r.id() }) == .Some(true)
+}
+
+priv fn tell_msg(d: Directory<Msg>, to: str, tap: u64, n: u64) -> Result<(), AgentFailure<Msg>> {
+    Agent.tell<Msg>(d, "test", to, Msg { tap, n })
+}
+
+priv fn drained(mut sys: actors4blood.System) -> () { let _ = actors4blood.System.run_ready(mut sys) }
+
+priv fn on_system(stopped: u64, check: (mut actors4blood.System) -> bool) -> bool needs { std.tasks.Tasks, actors4blood.EventSink } {
     match try actors4blood.System.run(actors4blood.SystemConfig.standard(1, 1), roster, check) {
-        .Ok((passed, _)) => passed,
+        .Ok((passed, report)) => passed && report.stopped == stopped,
         .Err(_) => false,
     }
 }
 
-priv fn start() -> Result<u64, actors4blood.ActorError> { .Ok(0) }
-
-priv fn think(move n: u64, move _input: Input<u64>) -> Result<Outcome<u64, u64>, actors4blood.ActorError> {
-    .Ok(Outcome { state: n, send: [], answer: .None, next: .Continue })
-}
-
-priv fn lose(move _n: u64) -> () { }
-
-priv fn spec(move name: str, max_turns: u64) -> AgentSpec<u64, u64> {
-    AgentSpec { name, role: "agent", budget: Budget { max_turns }, init: start, step: think, lost: lose }
-}
-
-priv fn spawn_fault(mut sys: actors4blood.System, move s: AgentSpec<u64, u64>) -> Option<AgentError>
-    needs { actors4blood.EventSink } {
-    match try Agent.spawn<u64, u64>(mut sys, Directory.new<u64>(), move s) {
-        .Ok(_) => .None,
-        .Err(e) => .Some(e),
+priv fn refusal(result: Result<(), AgentFailure<Msg>>) -> Option<actors4blood.RejectReason> {
+    match result {
+        .Err(.Refused { body: _, reason }) => .Some(reason),
+        _ => .None,
     }
 }
 
-priv fn spawn_is_pending(mut sys: actors4blood.System) -> bool needs { actors4blood.EventSink } {
-    spawn_fault(mut sys, spec("a", 10)) == .Some(.NotImplemented)
+priv fn duplicate_is_refused(mut sys: actors4blood.System) -> bool needs { actors4blood.EventSink } {
+    let d = Directory.new<Msg>()
+    let first = spawned(mut sys, d, bot("a", .Sum, "", 0))
+    let again = try Agent.spawn<Bot, Msg>(mut sys, d, bot("a", .Sum, "", 0))
+    again.err() == .Some(.DuplicateName) && first.map({ move r => found_as(d, "a", r) }) == .Some(true)
 }
 
-priv fn zero_budget_is_pending(mut sys: actors4blood.System) -> bool needs { actors4blood.EventSink } {
-    spawn_fault(mut sys, spec("a", 0)) == .Some(.NotImplemented)
+priv fn bad_spawns_run_no_actor(mut sys: actors4blood.System) -> bool needs { actors4blood.EventSink } {
+    let d = Directory.new<Msg>()
+    let zero = try Agent.spawn<Bot, Msg>(mut sys, d, limited(bot("a", .Sum, "", 0), 0))
+    let unknown = try Agent.spawn<Bot, Msg>(mut sys, d, AgentSpec { role: "nobody", ..bot("b", .Sum, "", 0) })
+    zero.err() == .Some(.ZeroBudget) && unknown.err() == .Some(.Spawn { error: .UnknownActor })
+        && Directory.lookup<Msg>(d, "a") is .None && Directory.lookup<Msg>(d, "b") is .None
+}
+
+priv fn full_mailbox_gives_body_back(mut sys: actors4blood.System) -> bool needs { actors4blood.EventSink } {
+    let d = Directory.new<Msg>()
+    let ok = start(mut sys, d, bot("a", .Mute, "", notebook()))
+    let sent = [tell_msg(d, "a", 0, n).is_ok() for n in 0..actors4blood.DEFAULT_MAILBOX_CAPACITY]
+    ok && sent.all({ s => s }) && refusal(tell_msg(d, "a", 0, 1)) == .Some(.Full)
+}
+
+priv fn stopped_agent_refuses(mut sys: actors4blood.System) -> bool needs { actors4blood.EventSink } {
+    let d = Directory.new<Msg>()
+    let book = notebook()
+    let ok = start(mut sys, d, bot("a", .Quit, "", book))
+    let first = tell_msg(d, "a", book, 1).is_ok()
+    drained(mut sys)
+    ok && first && refusal(tell_msg(d, "a", book, 2)) == .Some(.Stopped) && seen(book) == [1]
+}
+
+priv fn turns_keep_state_in_order(mut sys: actors4blood.System) -> bool needs { actors4blood.EventSink } {
+    let d = Directory.new<Msg>()
+    let book = notebook()
+    let ok = start(mut sys, d, bot("a", .Sum, "", book))
+    let sent = [tell_msg(d, "a", book, n).is_ok() for n in 1..4u64]
+    drained(mut sys)
+    ok && sent.all({ s => s }) && seen(book) == [1, 3, 6]
+}
+
+priv fn outcome_messages_go_in_order(mut sys: actors4blood.System) -> bool needs { actors4blood.EventSink } {
+    let d = Directory.new<Msg>()
+    let book = notebook()
+    let ok = start(mut sys, d, bot("f", .Fork, "r", book)) && start(mut sys, d, bot("r", .Listen, "", book))
+    let sent = tell_msg(d, "f", book, 10).is_ok()
+    drained(mut sys)
+    ok && sent && seen(book) == [1101, 1201]
+}
+
+priv fn undelivered_comes_first(mut sys: actors4blood.System) -> bool needs { actors4blood.EventSink } {
+    let d = Directory.new<Msg>()
+    let book = notebook()
+    let ok = start(mut sys, d, bot("a", .Relay, "ghost", book))
+    let sent = [tell_msg(d, "a", book, n).is_ok() for n in [5u64, 9u64]]
+    drained(mut sys)
+    ok && sent.all({ s => s }) && seen(book) == [5, 1006, 9]
+}
+
+priv fn stopping_agent_loses_held(mut sys: actors4blood.System) -> bool needs { actors4blood.EventSink } {
+    let d = Directory.new<Msg>()
+    let book = notebook()
+    let ok = start(mut sys, d, bot("a", .Bounce, "ghost", book))
+    let sent = tell_msg(d, "a", book, 3).is_ok()
+    drained(mut sys)
+    ok && sent && seen(book) == [3, 5004]
+}
+
+priv fn ask_at_stop_is_lost_once(mut sys: actors4blood.System) -> bool
+    needs { std.tasks.Tasks, actors4blood.EventSink } {
+    let d = Directory.new<Msg>()
+    let book = notebook()
+    let ok = start(mut sys, d, bot("a", .Quit, "", book))
+    let sent = tell_msg(d, "a", book, 1).is_ok()
+    let asked = Agent.ask<Msg>(d, "test", "a", Msg { tap: book, n: 7 }, 0)
+    drained(mut sys)
+    ok && sent && (asked is .Err(.Unanswered { error: .Timeout })) && seen(book) == [1, 5007]
+}
+
+priv fn budget_ends_the_agent(mut sys: actors4blood.System) -> bool needs { actors4blood.EventSink } {
+    let d = Directory.new<Msg>()
+    let book = notebook()
+    let ok = start(mut sys, d, limited(bot("a", .Sum, "", book), 2))
+    let sent = [tell_msg(d, "a", book, n).is_ok() for n in 1..4u64]
+    drained(mut sys)
+    ok && sent.all({ s => s }) && seen(book) == [1, 3, 5003] && refusal(tell_msg(d, "a", book, 4)) == .Some(.Stopped)
+}
+
+priv fn lookup_gives_the_started_agent(mut sys: actors4blood.System) -> bool needs { actors4blood.EventSink } {
+    let d = Directory.new<Msg>()
+    let before = Directory.lookup<Msg>(d, "a") is .None
+    let r = spawned(mut sys, d, bot("a", .Sum, "", 0))
+    before && r.map({ move started => found_as(d, "a", started) }) == .Some(true)
+}
+
+priv fn watcher_hears(mut sys: actors4blood.System, mode: Mode, code: u64) -> bool needs { actors4blood.EventSink } {
+    let d = Directory.new<Msg>()
+    let book = notebook()
+    match (spawned(mut sys, d, bot("t", mode, "", notebook())), spawned(mut sys, d, bot("w", .Watch, "", book))) {
+        (.Some(target), .Some(guard)) => {
+            let watched = actors4blood.Ref.watch(target, guard).is_ok()
+            let sent = tell_msg(d, "t", 0, 1).is_ok()
+            drained(mut sys)
+            watched && sent && seen(book) == [target.id().value * 10 + code]
+        },
+        _ => false,
+    }
+}
+
+priv fn watcher_hears_the_stop(mut sys: actors4blood.System) -> bool needs { actors4blood.EventSink } {
+    watcher_hears(mut sys, .Quit, 1)
+}
+
+priv fn watcher_hears_the_failure(mut sys: actors4blood.System) -> bool needs { actors4blood.EventSink } {
+    watcher_hears(mut sys, .Fail, 0)
+}
+
+priv fn answer_of(result: Result<Msg, AgentFailure<Msg>>) -> Option<u64> {
+    match result {
+        .Ok(m) => .Some(m.n),
+        .Err(_) => .None,
+    }
 }
 
 priv fn unknown_agent(d: Directory<u64>) -> bool {
@@ -51,17 +261,13 @@ priv fn unknown_ask(d: Directory<u64>) -> bool needs { std.tasks.Tasks } {
     }
 }
 
-priv fn tell_is_pending(mut sys: actors4blood.System) -> bool needs { actors4blood.EventSink } {
-    spawn_is_pending(mut sys) && unknown_agent(Directory.new<u64>())
-}
-
-priv fn ask_is_pending(mut sys: actors4blood.System) -> bool
-    needs { std.tasks.Tasks, actors4blood.EventSink } {
-    spawn_is_pending(mut sys) && unknown_ask(Directory.new<u64>())
-}
-
-priv fn lookup_is_pending(mut sys: actors4blood.System) -> bool needs { actors4blood.EventSink } {
-    spawn_is_pending(mut sys) && Directory.lookup<u64>(Directory.new<u64>(), "a") is .None
+priv fn pair_exchanges(mut sys: actors4blood.System) -> bool needs { std.tasks.Tasks, actors4blood.EventSink } {
+    let d = Directory.new<Msg>()
+    let book = notebook()
+    let ok = start(mut sys, d, bot("echo", .Echo, "", book)) && start(mut sys, d, bot("mute", .Mute, "", book))
+    let answered = answer_of(Agent.ask<Msg>(d, "test", "echo", Msg { tap: book, n: 41 }, 5000))
+    let silent = Agent.ask<Msg>(d, "test", "mute", Msg { tap: book, n: 2 }, 5000)
+    ok && answered == .Some(42) && (silent is .Err(.Unanswered { error: .Abandoned }))
 }
 
 test "contract AGT-1: the standard budget is 1000 turns, and a new directory has no agent" {
@@ -70,15 +276,15 @@ test "contract AGT-1: the standard budget is 1000 turns, and a new directory has
     assert Directory.lookup<u64>(Directory.new<u64>(), "a") is .None
 }
 
-test "contract AGT-2: spawn refuses a name that the directory already has and starts no actor [pending]" {
+test "contract AGT-2: spawn refuses a name that the directory already has and starts no actor" {
     provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } {
-        assert on_system(spawn_is_pending)
+        assert on_system(1, duplicate_is_refused)
     }
 }
 
-test "contract AGT-3: spawn refuses a budget of 0 turns, and wraps a refusal of the system in Spawn [pending]" {
+test "contract AGT-3: spawn refuses a budget of 0 turns, and wraps a refusal of the system in Spawn" {
     provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } {
-        assert on_system(zero_budget_is_pending)
+        assert on_system(0, bad_spawns_run_no_actor)
     }
 }
 
@@ -89,56 +295,65 @@ test "contract AGT-4: tell and ask to a name that no agent has return the body i
     }
 }
 
-test "contract AGT-5: tell never waits, and a full or stopped agent returns the body with the reason [pending]" {
+test "contract AGT-5: tell never waits, and a full or stopped agent returns the body with the reason" {
     provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } {
-        assert on_system(tell_is_pending)
+        assert on_system(1, full_mailbox_gives_body_back)
+        assert on_system(0, stopped_agent_refuses)
     }
 }
 
-test "contract AGT-6: an agent does one turn for each message, in mailbox order, and keeps the state of the outcome [pending]" {
+test "contract AGT-6: an agent does one turn for each message, in mailbox order, and keeps the state of the outcome" {
     provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } {
-        assert on_system(tell_is_pending)
+        assert on_system(1, turns_keep_state_in_order)
     }
 }
 
-test "contract AGT-7: the messages of an outcome go to their agents after the turn, in order, without waiting [pending]" {
+test "contract AGT-7: the messages of an outcome go to their agents after the turn, in order, without waiting" {
     provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } {
-        assert on_system(tell_is_pending)
+        assert on_system(2, outcome_messages_go_in_order)
     }
 }
 
-test "contract AGT-8: a message that an agent cannot deliver comes back as Undelivered before the next message [pending]" {
+test "contract AGT-8: a message that an agent cannot deliver comes back as Undelivered before the next message" {
     provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } {
-        assert on_system(tell_is_pending)
+        assert on_system(1, undelivered_comes_first)
+        assert on_system(0, stopping_agent_loses_held)
     }
 }
 
-test "contract AGT-9: ask gives the answer of the turn, and the asker gets Abandoned when the turn gives none [pending]" {
-    provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } {
-        assert on_system(ask_is_pending)
+test "contract AGT-9: ask gives the answer of the turn, and the asker gets Abandoned when the turn gives none" {
+    provide { std.tasks.PoolTasks, actors4blood.EventSink.Discard } {
+        assert on_system(2, pair_exchanges)
     }
 }
 
-test "contract AGT-10: every Reply of an ask ends once, also when the agent stops, and lost gets each message that stays [pending]" {
+test "contract AGT-10: every Reply of an ask ends once, also when the agent stops, and lost gets each message that stays" {
     provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } {
-        assert on_system(ask_is_pending)
+        assert on_system(0, ask_at_stop_is_lost_once)
     }
 }
 
-test "contract AGT-11: an agent that used max_turns turns fails its next turn with a declared error [pending]" {
+test "contract AGT-11: an agent that used max_turns turns fails its next turn with a declared error" {
     provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } {
-        assert on_system(spawn_is_pending)
+        assert on_system(0, budget_ends_the_agent)
     }
 }
 
-test "contract AGT-12: a turn with Stop stops the agent with StopReason.Requested [pending]" {
+test "contract AGT-12: a turn with Stop stops the agent with StopReason.Requested" {
     provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } {
-        assert on_system(tell_is_pending)
+        assert on_system(1, watcher_hears_the_stop)
     }
 }
 
-test "contract AGT-13: lookup gives the ref of an agent, and Ref.id ties the events of the core to the agent [pending]" {
+test "contract AGT-13: lookup gives the ref of an agent, and Ref.id ties the events of the core to the agent" {
     provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } {
-        assert on_system(lookup_is_pending)
+        assert on_system(1, lookup_gives_the_started_agent)
+    }
+}
+
+test "contract AGT-14: a watcher of an agent gets Behavior.stopped as a message when the agent stops" {
+    provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } {
+        assert on_system(1, watcher_hears_the_stop)
+        assert on_system(1, watcher_hears_the_failure)
     }
 }

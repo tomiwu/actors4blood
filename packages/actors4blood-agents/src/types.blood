@@ -5,7 +5,6 @@ pub enum AgentError {
     DuplicateName
     ZeroBudget
     Spawn { error: actors4blood.SystemError }
-    NotImplemented
 }
 
 @derive(Copy, Eq, Show)
@@ -34,11 +33,10 @@ pub linear enum Envelope<M> {
     Ask { from: str, body: M, reply: actors4blood.Reply<M> }
 }
 
-pub struct AgentSpec<S, M> {
-    name: str
-    role: str
-    budget: Budget
-    init: fn() -> Result<S, actors4blood.ActorError>
-    step: fn(move S, move Input<M>) -> Result<Outcome<S, M>, actors4blood.ActorError>
-    lost: fn(move M) -> ()
+pub struct AgentSpec<S, M> { name: str, role: str, budget: Budget, state: S }
+
+pub trait Behavior<M> {
+    fn step(move s: Self, move input: Input<M>) -> Result<Outcome<Self, M>, actors4blood.ActorError>
+    fn lost(move body: M) -> ()
+    fn stopped(notice: actors4blood.StopNotice) -> Option<M>
 }

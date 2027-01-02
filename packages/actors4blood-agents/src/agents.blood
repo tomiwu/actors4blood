@@ -7,29 +7,53 @@ pub struct Directory<M> { priv tap: u64, priv last: Option<actors4blood.Ref<Enve
 
 pub fn Budget.standard() -> Budget { Budget { max_turns: DEFAULT_MAX_TURNS } }
 
-pub fn Directory.new<M>() -> Directory<M> { Directory { tap: 0, last: .None } }
-
-pub fn Directory.lookup<M>(d: Directory<M>, name: str) -> Option<actors4blood.Ref<Envelope<M>>> { .None }
-
-pub fn Agent.enlist<S: std.Portable + std.Storable, M: std.Portable + std.Storable>(
+pub fn Agent.enlist<S: Behavior<M> + std.Portable + std.Storable, M: std.Portable + std.Storable>(
     mut r: actors4blood.Roster, role: str,
 ) -> () {
+    r.add(role, run_agent<S, M>)
 }
 
-pub fn Agent.spawn<S: std.Portable + std.Storable, M: std.Portable + std.Storable>(
+pub fn Agent.spawn<S: Behavior<M> + std.Portable + std.Storable, M: std.Portable + std.Storable>(
     mut sys: actors4blood.System, d: Directory<M>, move spec: AgentSpec<S, M>,
 ) -> actors4blood.Ref<Envelope<M>> needs { actors4blood.EventSink } fails { AgentError } {
-    fail AgentError.NotImplemented
+    if spec.budget.max_turns == 0 { fail AgentError.ZeroBudget }
+    if Directory.lookup<M>(d, spec.name) is .Some(_) { fail AgentError.DuplicateName }
+    let hull = Hull { name: spec.name.clone(), budget: spec.budget.max_turns, turns: 0, dir: d, inner: spec.state, held: [] }
+    let target = match try actors4blood.System.spawn_with(mut sys, hull_spec<S, M>(spec.role), move hull) {
+        .Ok(target) => target,
+        .Err(error) => fail AgentError.Spawn { error },
+    }
+    if !enroll<M>(d, spec.name, target) {
+        actors4blood.Ref.stop(target)
+        fail AgentError.Spawn { error: .TooManyActors }
+    }
+    target
+}
+
+priv fn envelope_body<M: std.Portable + std.Storable>(move env: Envelope<M>) -> M {
+    let (message, reply) = open(move env)
+    settle<M>(move reply, .None)
+    body_of(move message)
 }
 
 pub fn Agent.tell<M: std.Portable + std.Storable>(
     d: Directory<M>, from: str, to: str, move body: M,
 ) -> Result<(), AgentFailure<M>> {
-    .Err(.Unknown { body })
+    let .Some(target) = Directory.lookup<M>(d, to) else { return .Err(.Unknown { body }) }
+    match move actors4blood.Ref.try_tell<Envelope<M>>(target, .Tell { from: from.clone(), body }) {
+        .Ok(_) => .Ok(()),
+        .Err(actors4blood.Rejected { msg, reason }) => .Err(.Refused { body: envelope_body(move msg), reason }),
+    }
 }
 
 pub fn Agent.ask<M: std.Portable + std.Storable>(
     d: Directory<M>, from: str, to: str, move body: M, timeout_ms: u64,
 ) -> Result<M, AgentFailure<M>> needs { std.tasks.Tasks } {
-    .Err(.Unknown { body })
+    let .Some(target) = Directory.lookup<M>(d, to) else { return .Err(.Unknown { body }) }
+    let cell = std.hot.box_new<M>(move body)
+    match move actors4blood.Ref.ask<Envelope<M>, M>(target, { move reply => Envelope.Ask { from: from.clone(), body: std.hot.box_into_inner<M>(cell), reply } }, timeout_ms) {
+        .Ok(answer) => .Ok(answer),
+        .Err(.NotSent { msg, reason }) => .Err(.Refused { body: envelope_body(move msg), reason }),
+        .Err(.Unanswered { error }) => .Err(.Unanswered { error }),
+    }
 }

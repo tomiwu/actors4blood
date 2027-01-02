@@ -1,0 +1,39 @@
+namespace actors4blood_agents
+
+priv struct Entry<M> { name: str, target: actors4blood.Ref<Envelope<M>> }
+
+priv fn lease_cell<T: std.Storable>(tap: u64) -> Option<(std.hot.BoxLease<T>, T)> {
+    while true {
+        match move std.hot.try_box_lease<T>(tap, std.hot.box_key<T>()) {
+            .Claimed(claimed) => { return .Some(move claimed) },
+            .Busy => { },
+            .Invalid => { break },
+        }
+    }
+    .None
+}
+
+priv fn with_cell<T: std.Storable, R>(tap: u64, read: (mut T) -> R) -> Option<R> {
+    let .Some(claimed) = lease_cell<T>(tap) else { return .None }
+    let (lease, table) = move claimed
+    let result = read(mut table)
+    std.hot.box_restore(move lease, move table)
+    .Some(result)
+}
+
+priv fn table_tap<M>() -> u64 {
+    match move std.hot.try_box_new_shared<Vec<Entry<M>>>([]) {
+        .Ok(tap) => tap,
+        .Err(_) => 0,
+    }
+}
+
+pub fn Directory.new<M>() -> Directory<M> { Directory { tap: table_tap<M>(), last: .None } }
+
+pub fn Directory.lookup<M>(d: Directory<M>, name: str) -> Option<actors4blood.Ref<Envelope<M>>> {
+    with_cell<Vec<Entry<M>>, Option<actors4blood.Ref<Envelope<M>>>>(d.tap, { mut t => t.find({ e => e.name == name }).map({ move e => e.target }) }) ?? .None
+}
+
+priv fn enroll<M>(d: Directory<M>, name: str, target: actors4blood.Ref<Envelope<M>>) -> bool {
+    with_cell<Vec<Entry<M>>, ()>(d.tap, { mut t => t.push(Entry { name: name.clone(), target }) }) is .Some(_)
+}

@@ -295,16 +295,16 @@ class ContractsTest(unittest.TestCase):
         self.assertTrue(k.check_tests(contract_texts(tests='test "contract AAA-1: a" { }\ntest "contract AAA-1: b" { }\n')))
 
     def test_a_pending_v02_test_must_call_the_stub_of_its_rule(self):
-        k.PACKAGES = ["packages/actors4blood-agents"]
-        doc = "## 11. Package `packages/actors4blood-agents`\n\n- **AGT-5** rule\n"
-        spawn_only = (
-            "priv fn spawn_is_pending() -> bool { Agent.spawn() }\n"
-            'test "contract AGT-5: rule [pending]" { assert spawn_is_pending() }\n'
+        k.PACKAGES = ["packages/actors4blood-streams"]
+        doc = "## 7. Package `packages/actors4blood-streams`\n\n- **STR-8** rule\n"
+        other = (
+            "priv fn run_is_pending() -> bool { Stream.run() }\n"
+            'test "contract STR-8: rule [pending]" { assert run_is_pending() }\n'
         )
-        tell = spawn_only.replace("assert spawn_is_pending()", "assert Agent.tell()")
-        path = "packages/actors4blood-agents/src/agents_contract_tests.blood"
-        self.assertTrue(k.check_tests({"docs/contracts.md": doc, path: spawn_only}))
-        self.assertEqual(k.check_tests({"docs/contracts.md": doc, path: tell}), [])
+        wait = other.replace("assert run_is_pending()", "assert Running.wait()")
+        path = "packages/actors4blood-streams/src/streams_contract_tests.blood"
+        self.assertTrue(k.check_tests({"docs/contracts.md": doc, path: other}))
+        self.assertEqual(k.check_tests({"docs/contracts.md": doc, path: wait}), [])
 
     def test_testkit_contract_tests_must_call_the_testkit_api(self):
         k.PACKAGES = ["packages/actors4blood-testkit"]

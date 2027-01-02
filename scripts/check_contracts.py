@@ -29,11 +29,6 @@ PENDING_CALLS = {
         "NET-11": ["Tcp.serve"], "NET-12": ["Udp.bind"], "NET-13": ["UdpSocket.try_send_to"],
         "NET-14": ["Udp.bind"],
     },
-    "packages/actors4blood-agents": {
-        "AGT-2": ["Agent.spawn"], "AGT-3": ["Agent.spawn"], "AGT-5": ["Agent.tell"], "AGT-6": ["Agent.tell"],
-        "AGT-7": ["Agent.tell"], "AGT-8": ["Agent.tell"], "AGT-9": ["Agent.ask"], "AGT-10": ["Agent.ask"],
-        "AGT-11": ["Agent.spawn"], "AGT-12": ["Agent.tell"], "AGT-13": ["Directory.lookup"],
-    },
 }
 ITEM = re.compile(r"^(?:priv fn |test )", re.M)
 PRIV_FN = re.compile(r"^priv fn (\w+)", re.M)
