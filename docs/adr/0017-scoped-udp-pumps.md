@@ -13,7 +13,7 @@ ADR 0016 explains that a pump task belongs to a `scope` and cannot outlive the c
 - The codec is a `move` parameter, because the pumps own it. `A`, `M` and `C` are `std.Shareable`, because the pumps share them.
 - The reader calls `recv_from` on a socket from `std.sys.bind_udp`. The writer calls `send_to` on the same socket, so one socket talks to many peers. `dial_udp` is not used, because it fixes one peer.
 - One datagram is one message. A datagram is at most 65507 bytes. A larger message gives `FrameTooLarge` on send. The write queue has `DEFAULT_OUT_CAPACITY` datagrams.
-- A datagram that the codec refuses, or that the target refuses, is counted in `NetReport.refused`. The reader goes on.
+- A datagram that the codec refuses, that the target refuses, or that is longer than 65507 bytes, is counted in `NetReport.refused`. The reader goes on.
 - `NetError.NotImplemented` goes away, because no stub is left in the net package.
 
 ## Signature set

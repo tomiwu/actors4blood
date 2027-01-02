@@ -96,11 +96,12 @@ test "contract NET-12: bind gives each datagram to the target as one message, an
     provide { std.sys.Net.Live, std.tasks.PoolTasks, actors4blood.EventSink.Discard } {
         assert with_rig(delivers_datagrams)
         assert with_rig(counts_refused_datagrams)
+        assert with_rig(delivers_after_oversize)
         assert with_rig(refuses_taken_address)
     }
 }
 
-test "contract NET-13: try_send_to never waits and returns the message with Overloaded, Closed or FrameTooLarge" {
+test "contract NET-13: try_send_to never waits and returns the message with Overloaded, Closed, Malformed or FrameTooLarge" {
     provide { std.sys.Net.Live, std.tasks.PoolTasks, actors4blood.EventSink.Discard } {
         assert send_to_is_exact()
         assert with_rig(sends_to_peer)

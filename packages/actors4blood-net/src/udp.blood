@@ -22,7 +22,7 @@ pub fn Udp.bind<A: std.Portable + std.Storable + std.Shareable, M: std.Portable 
     addr: std.sys.SocketAddr, move codec: C, target: actors4blood.Ref<A>, wrap: fn(move Datagram<M>) -> A, body: |UdpSocket| -> R from {},
 ) -> Result<(R, NetReport), NetError> needs { std.sys.Net, std.tasks.Tasks } {
     let (fd, port) = open_socket(addr)?
-    let .Some((queue, tap)) = open_queue() else {
+    let .Some((queue, tap)) = open_queue(DEFAULT_OUT_CAPACITY) else {
         std.sys.Net.close_quiet(move fd)
         return .Err(.Io)
     }
