@@ -2,11 +2,8 @@ namespace actors4blood_persistence_sqlite
 
 priv fn config() -> SqliteConfig { SqliteConfig.standard("/tmp/a4b.db") }
 
-priv fn ids() -> Vec<actors4blood_persistence.PersistenceId> {
-    match actors4blood_persistence.PersistenceId.new("acct-1") {
-        .Ok(id) => [id],
-        .Err(_) => [],
-    }
+priv fn acct() -> Result<actors4blood_persistence.PersistenceId, actors4blood_persistence.JournalError> {
+    actors4blood_persistence.PersistenceId.new("acct-1")
 }
 
 test "contract SQL-1: the schema has a journal table with the key id and seq, a snapshot table with the key id, and user_version 1" {
@@ -33,23 +30,23 @@ test "contract SQL-3: a record number that the journal already has gives Conflic
 
 test "contract SQL-4: read gives the records in number order, and repair drops nothing because a transaction leaves no torn record [pending]" {
     provide { std.sys.MemFs, JournalStore.Sqlite(config()) } {
-        for id in ids() {
-            let repaired = try actors4blood_persistence.JournalStore.repair(id)
-            assert repaired == .Err(.NotImplemented)
-            let read = try actors4blood_persistence.JournalStore.read(id, 1, 10)
-            assert read == .Err(.NotImplemented)
-        }
-        assert ids().len() == 1
+        let id = acct()?
+        let repaired = try actors4blood_persistence.JournalStore.repair(id)
+        let read = try actors4blood_persistence.JournalStore.read(id, 1, 10)
+        assert repaired == .Err(.NotImplemented) && read == .Err(.NotImplemented)
     }
 }
 
 test "contract SQL-5: save_snapshot replaces the snapshot of the id in one transaction [pending]" {
     provide { std.sys.MemFs, JournalStore.Sqlite(config()) } {
-        for id in ids() {
-            let got = try actors4blood_persistence.JournalStore.load_snapshot(id)
-            assert got == .Err(.NotImplemented)
+        let id = acct()?
+        let loaded = try actors4blood_persistence.JournalStore.load_snapshot(id)
+        let snap = actors4blood_persistence.SnapshotRecord {
+            id, seq: 1, head: actors4blood_persistence.Digest.genesis(),
+            hash: actors4blood_persistence.Digest.genesis(), payload: "{\"v\":1}",
         }
-        assert ids().len() == 1
+        let saved = try actors4blood_persistence.JournalStore.save_snapshot(snap)
+        assert loaded == .Err(.NotImplemented) && saved == .Err(.NotImplemented)
     }
 }
 

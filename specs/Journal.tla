@@ -58,10 +58,11 @@ TakeSnapshot == /\ mode = "Running" /\ phase = "Idle" /\ state /= <<>> /\ snapsh
 \* A crash keeps the disk. The cache is lost, or half written (torn), or written complete without a sync.
 Crash == /\ crashes < MaxCrashes /\ mode \in {"Running", "Recovering"}
          /\ mode' = "Crashed" /\ crashes' = crashes + 1 /\ state' = <<>> /\ phase' = "Idle" /\ cache' = <<>>
+         /\ times' = [e \in Payloads |-> 0]
          /\ \/ UNCHANGED disk
             \/ cache /= <<>> /\ disk' = Append(disk, Torn)
             \/ cache /= <<>> /\ disk' = Append(disk, Head(cache))
-         /\ UNCHANGED <<snapshot, acked, times, next, tampered>>
+         /\ UNCHANGED <<snapshot, acked, next, tampered>>
 
 \* Recovery drops a torn record at the end, and loads the snapshot. The snapshot events count as delivered to the state.
 Recover == /\ mode = "Crashed"
@@ -85,10 +86,10 @@ Resume == /\ mode = "Recovering" /\ Len(state) = Len(disk) /\ mode' = "Running"
           /\ UNCHANGED <<disk, cache, phase, state, snapshot, acked, times, next, crashes, tampered>>
 
 \* Someone changes or removes a record inside the journal. Nobody can make a valid hash, so the record stays as it is.
-Tamper == /\ AllowTamper /\ ~tampered /\ mode \in {"Running", "Crashed"}
-          /\ \E i \in 1..(Len(Body(disk)) - 1) :
+Tamper == /\ AllowTamper /\ ~tampered /\ phase = "Idle" /\ mode \in {"Running", "Crashed"} /\ Len(Body(disk)) > 0
+          /\ \E i \in 1..Len(Body(disk)) :
              \/ disk' = [disk EXCEPT ![i].payload = 0]
-             \/ disk' = RemoveAt(disk, i)
+             \/ i < Len(Body(disk)) /\ disk' = RemoveAt(disk, i)
           /\ tampered' = TRUE
           /\ UNCHANGED <<cache, mode, phase, state, snapshot, acked, times, next, crashes>>
 
@@ -113,6 +114,9 @@ NoAckedLost == acked \subseteq Range(Payloaded(Body(disk)))
 
 \* When the actor runs again, its state holds each acked event.
 AckedSurviveRecovery == mode = "Running" => acked \subseteq Range(state)
+
+\* When the actor is idle, its state holds every durable event, in journal order.
+CaughtUp == mode = "Running" /\ phase = "Idle" => state = Payloaded(Body(disk))
 
 \* The state, and so each replay, follows the journal order and starts at the first event after the snapshot.
 AppliedIsPrefix == IsPrefix(state, Payloaded(Body(disk)))

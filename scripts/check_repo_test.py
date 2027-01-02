@@ -296,6 +296,15 @@ class ContractsTest(unittest.TestCase):
         self.assertTrue(k.check_tests(contract_texts(tests='test "contract AAA-1: a" { }\ntest "other" { }\n')))
         self.assertTrue(k.check_tests(contract_texts(tests='test "contract AAA-1: a" { }\ntest "contract AAA-1: b" { }\n')))
 
+    def test_a_pending_v03_test_must_check_not_implemented(self):
+        k.PACKAGES = ["packages/actors4blood-persistence"]
+        doc = "## 13. Package `packages/actors4blood-persistence`\n\n- **PER-17** rule\n"
+        path = "packages/actors4blood-persistence/src/persistence_contract_tests.blood"
+        pending = 'test "contract PER-17: rule [pending]" { Persistence.dead_letter() }\n'
+        stub = 'test "contract PER-17: rule [pending]" { Persistence.dead_letter(); assert Persistence.handle() is .Err(.NotImplemented) }\n'
+        self.assertTrue(k.check_tests({"docs/contracts.md": doc, path: pending}))
+        self.assertEqual(k.check_tests({"docs/contracts.md": doc, path: stub}), [])
+
     def test_a_pending_v02_test_must_call_the_stub_of_its_rule(self):
         k.PACKAGES = ["packages/actors4blood-streams"]
         doc = "## 7. Package `packages/actors4blood-streams`\n\n- **STR-8** rule\n"

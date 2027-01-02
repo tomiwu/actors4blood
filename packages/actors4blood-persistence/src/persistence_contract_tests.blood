@@ -53,6 +53,47 @@ priv fn handled(move error: JournalError) -> bool {
     stub_error(Persistence.handle(move p, hooks(), Persistence.wrap<u64, u64, u64>(.Failed { error, payloads: [] })))
 }
 
+priv fn persist_init() -> Result<u64, actors4blood.ActorError> { .Ok(0) }
+
+priv fn bury_persist(move s: u64, move msg: PersistentMsg<u64, u64, u64>) -> Result<actors4blood.Next<u64>, actors4blood.ActorError> {
+    Persistence.dead_letter(move msg)
+    .Ok(.Continue { state: s })
+}
+
+priv fn persist_spec() -> actors4blood.ActorSpec<u64, PersistentMsg<u64, u64, u64>> {
+    actors4blood.ActorSpec.new("persist", persist_init, bury_persist, Persistence.dead_letter<u64, u64, u64>)
+}
+
+priv fn run_persist(a: actors4blood.Activation) -> actors4blood.Outcome { a.run(persist_spec()) }
+
+priv fn persists(mut r: actors4blood.Roster) -> () { r.add("persist", run_persist) }
+
+priv fn ask_command(r: actors4blood.Ref<PersistentMsg<u64, u64, u64>>) -> Option<actors4blood.AskError> needs { std.tasks.Tasks } {
+    match move actors4blood.Ref.ask<PersistentMsg<u64, u64, u64>, Result<Acked, CommandFailure<u64>>>(
+        r, { move ack => .Command { cmd: 1, ack } }, 5000,
+    ) {
+        .Ok(_) => .None,
+        .Err(.NotSent { msg, reason: _ }) => {
+            Persistence.dead_letter(move msg)
+            .None
+        },
+        .Err(.Unanswered { error }) => .Some(error),
+    }
+}
+
+priv fn abandoned_command() -> Option<actors4blood.AskError> needs { std.tasks.Tasks, actors4blood.EventSink } {
+    let run = try actors4blood.System.run(actors4blood.SystemConfig.standard(1, 1), persists) { mut sys =>
+        match try actors4blood.System.spawn(mut sys, persist_spec()) {
+            .Ok(r) => ask_command(r),
+            .Err(_) => Option.None,
+        }
+    }
+    match run {
+        .Ok((found, _)) => found,
+        .Err(_) => .None,
+    }
+}
+
 test "contract JRN-1: a record hash is SHA-256 or HMAC-SHA-256 of the id, the number, the previous hash and the payload [pending]" {
     assert Chain.link(.Sha256, id(), 1, Digest.genesis(), "{\"v\":1}") is .Err(.NotImplemented)
     assert Chain.link(.Hmac { key: key() }, id(), 1, Digest.genesis(), "{\"v\":1}") is .Err(.NotImplemented)
@@ -153,12 +194,12 @@ test "contract PER-5: a snapshot replaces the older one as a whole, and a crash 
 test "contract PER-6: try_append never waits and returns the payloads in Unstored when the queue is full or the writer has ended [pending]" {
     let config = JournalConfig.standard(.Sha256)
     assert config.queue_capacity == 256 && config.batch_max == 64
-    let j = Journal { tap: 0, id: id() }
+    let j = Journal { tap: 0 }
     assert Journal.try_append(j, ["{\"v\":1}"]) == .Err(Unstored { payloads: ["{\"v\":1}"], error: .NotImplemented })
 }
 
 test "contract PER-7: the writer sends one Persisted for each accepted request, after the batch is durable, in request order [pending]" {
-    let j = Journal { tap: 0, id: id() }
+    let j = Journal { tap: 0 }
     assert Journal.try_snapshot(j, 1, "{\"v\":1}") == .Err(Unstored { payloads: ["{\"v\":1}"], error: .NotImplemented })
     assert Journal.try_append(j, []) == .Err(Unstored { payloads: [], error: .NotImplemented })
 }
@@ -190,7 +231,7 @@ test "contract PER-12: a failed write acks Failed, keeps the state, and ends the
 
 test "contract PER-13: the actor asks for a snapshot after each snapshot_every events, and a failed snapshot never fails a command [pending]" {
     assert handled(.Closed)
-    let j = Journal { tap: 0, id: id() }
+    let j = Journal { tap: 0 }
     assert Journal.try_snapshot(j, 1, "{}") is .Err(_)
 }
 
@@ -209,17 +250,20 @@ test "contract PER-15: verify walks the whole chain from the genesis hash and gi
 }
 
 test "contract PER-16: the file store keeps one journal file and one snapshot file for each id, inside its directory [pending]" {
-    provide { JournalStore.Memory() } {
+    provide { std.sys.MemFs, JournalStore.File("journal") } {
         let got = try JournalStore.read(id(), 1, 1)
         assert got is .Err(.NotImplemented)
     }
 }
 
-test "contract PER-17: dead_letter of the actor ends each Reply in a message with Reply.cancel [pending]" {
+test "contract PER-17: dead_letter of the actor ends each Reply in a message with Reply.cancel" {
+    provide { std.tasks.PoolTasks, actors4blood.EventSink.Discard } {
+        assert abandoned_command() == .Some(.Abandoned)
+    }
     assert is_stored(Persistence.wrap<u64, u64, u64>(.Failed { error: .Closed, payloads: [] }))
     Persistence.dead_letter<u64, u64, u64>(Persistence.wrap<u64, u64, u64>(.Failed { error: .Closed, payloads: [] }))
     let recovered = Recovered<u64> { state: 0u64, position: start(), replayed: 0u64, snapshot: .None, snapshot_skipped: false, repaired: 0u64 }
-    Persistence.dead_letter<u64, u64, u64>(.Attach { journal: Journal { tap: 0, id: id() }, recovered, config: PersistentConfig.standard() })
+    Persistence.dead_letter<u64, u64, u64>(.Attach { journal: Journal { tap: 0 }, recovered, config: PersistentConfig.standard() })
 }
 
 test "contract AUD-1: the audit log is the journal of the id audit, with the same chain rules [pending]" {
@@ -254,7 +298,9 @@ test "contract AUD-6: an audit entry is a JSON text with the version v, and a ne
 
 test "contract AUD-7: the audit log is checked with Journal.verify, and the caller keeps the head to see a removed end [pending]" {
     provide { JournalStore.Memory() } {
-        let got = Journal.verify(.Sha256, id())
-        assert got is .Err(.NotImplemented)
+        match PersistenceId.new(AUDIT_ID) {
+            .Ok(audit) => assert Journal.verify(.Sha256, audit) is .Err(.NotImplemented),
+            .Err(_) => assert false,
+        }
     }
 }

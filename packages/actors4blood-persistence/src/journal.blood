@@ -5,7 +5,8 @@ pub const DEFAULT_BATCH_MAX: u64 = 64
 
 pub struct JournalConfig { integrity: Integrity, queue_capacity: u64, batch_max: u64 }
 
-pub struct Journal { priv tap: u64, priv id: PersistenceId }
+@derive(Copy)
+pub struct Journal { priv tap: u64 }
 
 pub enum Persisted {
     Stored { first: u64, last: u64, head: Digest }

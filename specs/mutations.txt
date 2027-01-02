@@ -31,7 +31,7 @@ Stream :: Stream.cfg :: s/ \/\\ WF_vars\(Handle\)// :: Temporal propert(y|ies) .
 Stream :: Stream.cfg :: s/ \/\\ WF_vars\(Drain\)// :: Temporal propert(y|ies) .*CancelDrains
 Journal :: Journal.cfg :: s/Ack == \/\\ mode = "Running" \/\\ phase = "Applied"/Ack == \/\\ mode = "Running" \/\\ phase = "Written"/ :: Invariant NoAckedLost is violated
 Journal :: Journal.cfg :: s/ \/\\ WF_vars\(Replay\)// :: Temporal propert(y|ies) .*AtLeastOnce
-Journal :: Journal.cfg :: s/Resume == \/\\ mode = "Recovering" \/\\ Len\(state\) = Len\(disk\)/Resume == \/\\ mode = "Recovering" \/\\ Len(state) >= Len(disk) - 1/ :: Invariant AckedSurviveRecovery is violated
+Journal :: Journal.cfg :: s/Resume == \/\\ mode = "Recovering" \/\\ Len\(state\) = Len\(disk\)/Resume == \/\\ mode = "Recovering" \/\\ Len(state) >= Len(disk) - 1/ :: Invariant (CaughtUp|AckedSurviveRecovery) is violated
 Journal :: Journal.cfg :: s/disk' = Body\(disk\)/disk' = disk/ :: Invariant (TornOnlyAfterCrash|NoFalseAlarm) is violated
 Journal :: Journal.cfg :: s/snapshot' = state$/snapshot' = Append(state, next)/ :: Invariant SnapshotIsDurablePrefix is violated
 Journal :: Journal.cfg :: s/UNCHANGED disk$/disk' = SubSeq(disk, 1, Len(disk) - 1)/ :: (Action property AppendOnly|Invariant NoAckedLost) is violated

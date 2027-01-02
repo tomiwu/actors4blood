@@ -18,6 +18,7 @@ pub struct AuditEntry { seq: u64, fact: AuditFact }
 @derive(Copy, Eq, Show)
 pub struct AuditReport { entries: u64, gaps: u64, dropped: u64 }
 
+@derive(Copy)
 pub struct Audit { priv tap: u64 }
 
 pub layer EventSink.Audit: actors4blood.EventSink {

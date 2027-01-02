@@ -1709,8 +1709,8 @@ The model `specs/Journal.tla` has one persistent actor and one journal. The step
 | Model property | Rule |
 |---|---|
 | `NoAckedLost`, `AckedSurviveRecovery`: an acked event is in the journal, and in the state after a recovery. | PER-2, PER-9 |
-| `AppliedIsPrefix`, `AppendOnly`: replay gives the events in journal order, and a durable record never changes. | PER-8, JRN-2 |
-| `AtLeastOnce`: a durable event reaches the state at least once. | PER-9 |
+| `CaughtUp`, `AppliedIsPrefix`, `AppendOnly`: replay gives the events in journal order, and a durable record never changes. | PER-8, JRN-2 |
+| `AtLeastOnce`: a durable event reaches the state at least once after each recovery. A crash sets the delivery count to 0. | PER-9 |
 | `SnapshotIsDurablePrefix`: a snapshot holds only durable events. | PER-13, PER-5 |
 | `TornOnlyAfterCrash`, `NoFalseAlarm`: recovery drops a torn record, and it does not stop on a journal that nobody changed. | PER-4, PER-8 |
 | `ChangeBreaksChain`, `IntactKeepsChain`, `ChangedNeverReplayed`: a change breaks the chain, and a changed record is never replayed. | JRN-1, JRN-3 |

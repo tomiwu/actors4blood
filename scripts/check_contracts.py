@@ -43,7 +43,7 @@ PENDING_CALLS = {
     },
     "packages/actors4blood-persistence-sqlite": {
         "SQL-2": ["JournalStore.append"], "SQL-3": ["JournalStore.append"], "SQL-4": ["JournalStore.repair", "JournalStore.read"],
-        "SQL-5": ["JournalStore.load_snapshot"], "SQL-6": ["SqliteConfig.check"], "SQL-7": ["SqliteConfig.check"],
+        "SQL-5": ["JournalStore.load_snapshot", "JournalStore.save_snapshot"], "SQL-6": ["SqliteConfig.check"], "SQL-7": ["SqliteConfig.check"],
     },
     "packages/actors4blood-net": {
         "NET-1": ["Framing.encode"], "NET-2": ["FrameDecoder.feed"], "NET-3": ["FrameDecoder.feed"],
@@ -215,6 +215,7 @@ def check_tests(texts):
         errors += [f"{p}: test name must start with 'contract <ID>: ': {n}" for p, t in files.items()
                    for n in TEST_NAME.findall(t) if not re.match(r"contract [A-Z]{3}-\d+: ", n)]
         errors += pending_api_errors(package, files)
+        errors += pending_stub_errors(package, files)
     return errors
 
 
@@ -253,6 +254,18 @@ def pending_api_errors(package, files):
         errors += [f"{package}: pending contract {m.group(1)} must call {name}"
                    for name in calls.get(m.group(1), []) if name not in body]
     return errors
+
+
+V03_PACKAGES = {"packages/actors4blood-persistence", "packages/actors4blood-persistence-sqlite"}
+
+
+def pending_stub_errors(package, files):
+    """A pending v0.3 test checks that the stub still returns NotImplemented."""
+    if package not in V03_PACKAGES:
+        return []
+    text = "\n".join(files.values())
+    return [f"{package}: pending contract {m.group(1)} must check NotImplemented"
+            for chunk in chunks(text) if (m := PENDING_TEST.match(chunk)) and "NotImplemented" not in expanded(text, chunk)]
 
 
 def check_stub_markers(texts):

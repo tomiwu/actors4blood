@@ -1,17 +1,15 @@
 namespace actors4blood_persistence
 
-priv fn id_punct(b: u8) -> bool { b == 45 || b == 46 || b == 58 || b == 95 }
+priv fn id_byte_ok(b: u8) -> bool { std.text.is_ascii_alnum(b) || b == 45 || b == 46 || b == 58 || b == 95 }
 
-priv fn id_bytes_ok(bytes: [u8]) -> bool {
-    let ok = true
-    for b in bytes { ok = ok && (std.text.is_ascii_alnum(b) || id_punct(b)) }
-    ok
+priv fn id_bytes_ok(bytes: [u8]) -> bool { bytes.all(id_byte_ok) }
+
+priv fn id_ok(name: str) -> bool {
+    name.len() >= 1 && name.len() <= MAX_ID_LEN && !name.starts_with(".") && id_bytes_ok(name)
 }
 
-priv fn id_shape_ok(name: str) -> bool { name.len() >= 1 && name.len() <= MAX_ID_LEN && !name.starts_with(".") }
-
 pub fn PersistenceId.new(name: str) -> Result<PersistenceId, JournalError> {
-    if id_shape_ok(name) && id_bytes_ok(name) { .Ok(PersistenceId { name: name.clone() }) } else { .Err(.InvalidId) }
+    if id_ok(name) { .Ok(PersistenceId { name: name.clone() }) } else { .Err(.InvalidId) }
 }
 
 pub fn PersistenceId.name(id: PersistenceId) -> str { id.name.clone() }
