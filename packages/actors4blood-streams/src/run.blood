@@ -1,0 +1,38 @@
+namespace actors4blood_streams
+
+@derive(Copy, Eq, Show)
+pub struct StreamReport { total: u64, delivered: u64, filtered: u64, released: u64 }
+
+pub struct NotStarted<A, B> { source: Source<A>, sink: Sink<B>, error: StreamError }
+
+pub linear struct Running {
+    priv pump: actors4blood.Ref<Upstream>,
+    priv token: u64,
+    priv report: std.sync.Channel<StreamReport>,
+}
+
+pub linear enum Waited { Done { report: StreamReport }, Pending { running: Running } }
+
+pub fn Stream.enlist<A: std.Portable + std.Storable, B: std.Portable + std.Storable>(
+    mut r: actors4blood.Roster, name: str,
+) -> () {
+}
+
+pub fn Stream.run<A: std.Portable + std.Storable, B: std.Portable + std.Storable>(
+    mut sys: actors4blood.System, name: str, move source: Source<A>, move flow: Flow<A, B>, move sink: Sink<B>,
+    config: StreamConfig,
+) -> Result<Running, NotStarted<A, B>> needs { actors4blood.EventSink } {
+    .Err(NotStarted { source, sink, error: .NotImplemented })
+}
+
+pub fn Running.wait(move r: Running, timeout_ms: u64) -> Result<Waited, StreamError> needs { std.tasks.Tasks } {
+    let Running { pump: _, token: _, report } = move r
+    std.sync.Channel.release(move report)
+    .Err(.NotImplemented)
+}
+
+pub fn Running.cancel(move r: Running) -> Result<StreamReport, StreamError> needs { std.tasks.Tasks } {
+    let Running { pump: _, token: _, report } = move r
+    std.sync.Channel.release(move report)
+    .Err(.NotImplemented)
+}

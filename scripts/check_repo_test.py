@@ -123,9 +123,27 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(len(c.check_test_wiring({"a_test.py"}, "", "run: python3 scripts/a_test.py")), 1)
 
 
+class PackageListsTest(unittest.TestCase):
+    texts = {
+        "packages/actors4blood/package.blood": "", "packages/actors4blood-streams/package.blood": "",
+        "workspace.blood": 'Workspace { members: ["packages/actors4blood", "packages/actors4blood-streams"] }',
+        "scripts/crap.sh": "MEMBERS=(packages/actors4blood packages/actors4blood-streams bench)\n",
+    }
+
+    def test_a_package_in_every_list_passes(self):
+        original, c.check_contracts.PACKAGES = c.check_contracts.PACKAGES, ["packages/actors4blood", "packages/actors4blood-streams"]
+        try:
+            self.assertEqual(c.check_package_lists(self.texts), [])
+            self.assertEqual(len(c.check_package_lists({**self.texts, "scripts/crap.sh": "MEMBERS=(packages/actors4blood)\n"})), 1)
+            self.assertEqual(len(c.check_package_lists({**self.texts, "workspace.blood": 'Workspace { members: ["packages/actors4blood"] }'})), 1)
+            self.assertEqual(len(c.check_package_lists({**self.texts, "packages/actors4blood-x/package.blood": ""})), 3)
+        finally:
+            c.check_contracts.PACKAGES = original
+
+
 class SpecsTest(unittest.TestCase):
-    texts = {"specs/" + f: "" for f in ["Mailbox.tla", "Mailbox.cfg", "AskReply.tla", "AskReply.cfg", "Supervision.tla", "Supervision.a.cfg"]}
-    texts["specs/mutations.txt"] = "# c\n" + "".join(f"{m} :: {m}.cfg :: s/a/b/ :: x\n" for m in ["Mailbox", "AskReply"]) \
+    texts = {"specs/" + f: "" for f in ["Mailbox.tla", "Mailbox.cfg", "AskReply.tla", "AskReply.cfg", "Supervision.tla", "Supervision.a.cfg", "Stream.tla", "Stream.cfg"]}
+    texts["specs/mutations.txt"] = "# c\n" + "".join(f"{m} :: {m}.cfg :: s/a/b/ :: x\n" for m in ["Mailbox", "AskReply", "Stream"]) \
         + "Supervision :: Supervision.a.cfg :: s/a/b/ :: x\n"
 
     def test_complete_specs_pass(self):

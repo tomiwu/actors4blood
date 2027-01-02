@@ -1,0 +1,22 @@
+namespace actors4blood_net
+
+pub linear struct UdpSocket { priv tap: u64, priv port: u16 }
+
+pub fn Udp.bind<A: std.Portable + std.Storable, M: std.Portable + std.Storable, C: actors4blood.Codec<M>>(
+    addr: std.sys.SocketAddr, codec: C, target: actors4blood.Ref<A>, wrap: fn(move Datagram<M>) -> A,
+) -> Result<UdpSocket, NetError> needs { std.sys.Net, std.tasks.Tasks } {
+    .Err(.NotImplemented)
+}
+
+pub fn UdpSocket.try_send_to<M, C: actors4blood.Codec<M>>(
+    s: UdpSocket, codec: C, peer: std.sys.SocketAddr, move msg: M,
+) -> Result<(), Unsent<M>> {
+    .Err(Unsent { msg, error: .NotImplemented })
+}
+
+pub fn UdpSocket.port(s: UdpSocket) -> u16 { s.port }
+
+pub fn UdpSocket.close(move s: UdpSocket) -> Result<NetReport, NetError> needs { std.tasks.Tasks } {
+    let UdpSocket { tap, port } = move s
+    .Err(.NotImplemented)
+}

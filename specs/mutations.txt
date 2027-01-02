@@ -21,3 +21,11 @@ Supervision :: Supervision.restart.cfg :: s/WF_vars\(Notify\)/TRUE/ :: Temporal 
 Supervision :: Supervision.restart.cfg :: s/halting \/\\ ahead = 0 \/\\ status' = "Requested"/halting \/\\ status' = "Requested"/ :: Action property HaltWaitsForEarlier is violated
 Supervision :: Supervision.permanent.cfg :: s/Child = "Permanent" \/\\ restarts < MaxRestarts/Child = "Permanent" \/\\ restarts <= MaxRestarts/ :: Invariant TypeOK is violated
 Supervision :: Supervision.temporary.cfg :: s/IF Child = "Temporary" THEN "Stop" ELSE Policy/Policy/ :: Invariant TemporaryNeverRestarts is violated
+Stream :: Stream.cfg :: s/ \/\\ credit > 0// :: Invariant (TypeOK|BoundedBuffer|CreditFitsBuffer) is violated
+Stream :: Stream.cfg :: s/\\\/ cancelled \/\\ released' = Append\(released, Head\(buffer\)\) \/\\ UNCHANGED delivered/\\\/ cancelled \/\\ delivered' = Append(delivered, Head(buffer)) \/\\ UNCHANGED released/ :: Action property NoDeliveryAfterCancel is violated
+Stream :: Stream.cfg :: s/released' = released \\o source \/\\ source' = <<>>/source' = <<>> \/\\ UNCHANGED released/ :: Invariant NoLoss is violated
+Stream :: Stream.cfg :: s/source = <<>> \/\\ buffer = <<>> \/\\ ended'/source = <<>> \/\\ ended'/ :: Invariant EndedMeansEmpty is violated
+Stream :: Stream.cfg :: s/credit' = credit \+ 1/credit' = credit/ :: Temporal propert(y|ies) .*EndsEventually
+Stream :: Stream.cfg :: s/Emit == \/\\ ~cancelled \/\\ /Emit == \/\\ / :: Action property CancelStopsEmit is violated
+Stream :: Stream.cfg :: s/ \/\\ WF_vars\(Handle\)// :: Temporal propert(y|ies) .*EndsEventually
+Stream :: Stream.cfg :: s/ \/\\ WF_vars\(Drain\)// :: Temporal propert(y|ies) .*CancelDrains

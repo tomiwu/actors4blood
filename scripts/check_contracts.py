@@ -3,7 +3,10 @@
 import hashlib
 import re
 
-PACKAGES = ["packages/actors4blood", "packages/actors4blood-testkit", "bench"]
+PACKAGES = [
+    "packages/actors4blood", "packages/actors4blood-testkit", "packages/actors4blood-streams",
+    "packages/actors4blood-net", "packages/actors4blood-agents", "bench",
+]
 SIGNATURE_LOCK = re.compile(r"^Signature set: ([0-9a-f]{64})$", re.M)
 ADR = re.compile(r"docs/adr/(\d{4})-[\w-]+\.md")
 CONTRACT_ID = re.compile(r"\*\*([A-Z]{3}-\d+)\*\*")

@@ -1,0 +1,174 @@
+namespace actors4blood_net
+
+priv fn keep_inbound(move n: u64, move _m: Inbound<u64>) -> Result<actors4blood.Next<u64>, actors4blood.ActorError> {
+    .Ok(.Continue { state: n })
+}
+
+priv fn keep_datagram(move n: u64, move _m: Datagram<u64>) -> Result<actors4blood.Next<u64>, actors4blood.ActorError> {
+    .Ok(.Continue { state: n })
+}
+
+priv fn start() -> Result<u64, actors4blood.ActorError> { .Ok(0) }
+
+priv fn lost_inbound(move _m: Inbound<u64>) -> () { }
+
+priv fn lost_datagram(move _m: Datagram<u64>) -> () { }
+
+priv fn inbox_spec() -> actors4blood.ActorSpec<u64, Inbound<u64>> {
+    actors4blood.ActorSpec.new("inbox", start, keep_inbound, lost_inbound)
+}
+
+priv fn datagram_spec() -> actors4blood.ActorSpec<u64, Datagram<u64>> {
+    actors4blood.ActorSpec.new("datagrams", start, keep_datagram, lost_datagram)
+}
+
+priv fn roster(mut r: actors4blood.Roster) -> () {
+    r.add("inbox", { a => a.run(inbox_spec()) })
+    r.add("datagrams", { a => a.run(datagram_spec()) })
+}
+
+priv fn on_system(check: (mut actors4blood.System) -> bool) -> bool needs { std.tasks.Tasks, actors4blood.EventSink } {
+    match try actors4blood.System.run(actors4blood.SystemConfig.standard(1, 1), roster, check) {
+        .Ok((passed, _)) => passed,
+        .Err(_) => false,
+    }
+}
+
+priv fn framing() -> Framing { .LengthPrefixed { max_len: 1024 } }
+
+priv fn codec() -> actors4blood.JsonCodec { actors4blood.JsonCodec { pretty: false } }
+
+priv fn address() -> std.sys.SocketAddr { std.sys.SocketAddr.localhost(0) }
+
+priv fn same(inbound: Inbound<u64>) -> Inbound<u64> { inbound }
+
+priv fn same_datagram(datagram: Datagram<u64>) -> Datagram<u64> { datagram }
+
+priv fn connection() -> Connection { Connection { id: ConnId { value: 1 }, tap: 0 } }
+
+priv fn listener() -> Listener { Listener { tap: 0, port: 0 } }
+
+priv fn socket() -> UdpSocket { UdpSocket { tap: 0, port: 0 } }
+
+priv fn listener_pending(move r: Result<Listener, NetError>) -> bool needs { std.tasks.Tasks } {
+    match move r {
+        .Err(e) => e == .NotImplemented,
+        .Ok(l) => { let _ = Listener.close(move l); false },
+    }
+}
+
+priv fn serve_is_pending(mut sys: actors4blood.System) -> bool needs { std.tasks.Tasks, std.sys.Net, actors4blood.EventSink } {
+    match try actors4blood.System.spawn(mut sys, inbox_spec()) {
+        .Ok(target) => listener_pending(Tcp.serve<Inbound<u64>, u64, actors4blood.JsonCodec>(
+            address(), TcpConfig.standard(framing()), codec(), target, { move m => m })),
+        .Err(_) => false,
+    }
+}
+
+priv fn connect_is_pending(mut sys: actors4blood.System) -> bool needs { std.tasks.Tasks, std.sys.Net, actors4blood.EventSink } {
+    match try actors4blood.System.spawn(mut sys, inbox_spec()) {
+        .Ok(target) => Tcp.connect<Inbound<u64>, u64, actors4blood.JsonCodec>(
+            address(), TcpConfig.standard(framing()), codec(), target, { move m => m }) is .Err(.NotImplemented),
+        .Err(_) => false,
+    }
+}
+
+priv fn bind_is_pending(mut sys: actors4blood.System) -> bool needs { std.tasks.Tasks, std.sys.Net, actors4blood.EventSink } {
+    match try actors4blood.System.spawn(mut sys, datagram_spec()) {
+        .Ok(target) => match move Udp.bind<Datagram<u64>, u64, actors4blood.JsonCodec>(address(), codec(), target, { move m => m }) {
+            .Err(e) => e == .NotImplemented,
+            .Ok(s) => { let _ = UdpSocket.close(move s); false },
+        },
+        .Err(_) => false,
+    }
+}
+
+priv fn encode_is_pending() -> bool { Framing.encode<u64, actors4blood.JsonCodec>(framing(), codec(), 7) is .Err(.NotImplemented) }
+
+priv fn feed_is_pending() -> bool {
+    let d = FrameDecoder.new(framing())
+    let decoded = FrameDecoder.feed<u64, actors4blood.JsonCodec>(mut d, codec(), [0, 0, 0, 1, 55])
+    decoded.error == .Some(.NotImplemented) && decoded.messages.is_empty()
+}
+
+priv fn try_send_is_pending() -> bool {
+    match Connection.try_send<u64, actors4blood.JsonCodec>(connection(), codec(), 9) {
+        .Err(unsent) => unsent.error == .NotImplemented && unsent.msg == 9,
+        .Ok(_) => false,
+    }
+}
+
+priv fn send_to_is_pending() -> bool needs { std.tasks.Tasks } {
+    let s = socket()
+    let pending = match UdpSocket.try_send_to<u64, actors4blood.JsonCodec>(s, codec(), address(), 9) {
+        .Err(unsent) => unsent.error == .NotImplemented && unsent.msg == 9,
+        .Ok(_) => false,
+    }
+    let _ = UdpSocket.close(move s)
+    pending
+}
+
+priv fn listener_close_is_pending() -> bool needs { std.tasks.Tasks } { Listener.close(listener()) == .Err(.NotImplemented) }
+
+priv fn socket_close_is_pending() -> bool needs { std.tasks.Tasks } { UdpSocket.close(socket()) == .Err(.NotImplemented) }
+
+test "contract NET-1: encode writes a 4-byte big-endian length or a line end around the codec bytes and keeps the message [pending]" {
+    assert encode_is_pending()
+}
+
+test "contract NET-2: feed returns each complete frame in order and keeps the rest, whatever the split of the bytes [pending]" {
+    assert feed_is_pending()
+}
+
+test "contract NET-3: feed keeps the messages before a bad frame and reports Malformed [pending]" {
+    assert feed_is_pending()
+}
+
+test "contract NET-4: a frame above max_len gives FrameTooLarge before the decoder buffers it [pending]" {
+    assert feed_is_pending()
+}
+
+test "contract NET-5: the standard TCP configuration has 32 connections and 64 queued frames" {
+    let config = TcpConfig.standard(framing())
+    assert config == TcpConfig { framing: framing(), max_connections: 32, out_capacity: 64 }
+    assert DEFAULT_MAX_CONNECTIONS == 32 && DEFAULT_OUT_CAPACITY == 64
+}
+
+test "contract NET-6: serve and connect start pump tasks and give the results to the actor as messages [pending]" {
+    provide { std.sim.SimNet, std.sim.SimNetStore(), std.sim.SimClockStore(), std.sim.SimTapeStore(), std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } {
+        assert on_system(serve_is_pending)
+        assert on_system(connect_is_pending)
+    }
+}
+
+test "contract NET-7: the target gets Opened first, then the messages in receive order, then Closed once [pending]" {
+    provide { std.sim.SimNet, std.sim.SimNetStore(), std.sim.SimClockStore(), std.sim.SimTapeStore(), std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } { assert on_system(serve_is_pending) }
+}
+
+test "contract NET-8: a message that the target refuses stays in the pump and the pump reads no more bytes [pending]" {
+    provide { std.sim.SimNet, std.sim.SimNetStore(), std.sim.SimClockStore(), std.sim.SimTapeStore(), std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } { assert on_system(connect_is_pending) }
+}
+
+test "contract NET-9: the accept loop closes a connection above max_connections [pending]" {
+    provide { std.sim.SimNet, std.sim.SimNetStore(), std.sim.SimClockStore(), std.sim.SimTapeStore(), std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } { assert on_system(serve_is_pending) }
+}
+
+test "contract NET-10: try_send never waits and returns the message with Overloaded, Closed or Malformed [pending]" {
+    assert try_send_is_pending()
+}
+
+test "contract NET-11: close ends the pumps, writes the queued frames and counts the frames that it could not write [pending]" {
+    provide { std.sim.SimNet, std.sim.SimNetStore(), std.sim.SimClockStore(), std.sim.SimTapeStore(), std.tasks.Tasks.Deterministic } { assert listener_close_is_pending() }
+}
+
+test "contract NET-12: bind gives each datagram to the target as one message, and counts each refused datagram [pending]" {
+    provide { std.sim.SimNet, std.sim.SimNetStore(), std.sim.SimClockStore(), std.sim.SimTapeStore(), std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } { assert on_system(bind_is_pending) }
+}
+
+test "contract NET-13: try_send_to never waits and returns the message with Overloaded, Closed or Malformed [pending]" {
+    provide { std.tasks.Tasks.Deterministic } { assert send_to_is_pending() }
+}
+
+test "contract NET-14: closing a UDP socket stops its pump and returns the report [pending]" {
+    provide { std.sim.SimNet, std.sim.SimNetStore(), std.sim.SimClockStore(), std.sim.SimTapeStore(), std.tasks.Tasks.Deterministic } { assert socket_close_is_pending() }
+}

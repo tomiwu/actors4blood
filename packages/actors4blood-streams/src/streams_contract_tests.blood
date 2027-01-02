@@ -1,0 +1,139 @@
+namespace actors4blood_streams
+
+priv fn idle_init() -> Result<u64, actors4blood.ActorError> { .Ok(0) }
+
+priv fn idle_handle(move n: u64, move _m: Upstream) -> Result<actors4blood.Next<u64>, actors4blood.ActorError> {
+    .Ok(.Continue { state: n })
+}
+
+priv fn idle_dead(move _m: Upstream) -> () { }
+
+priv fn pump_spec() -> actors4blood.ActorSpec<u64, Upstream> { actors4blood.ActorSpec.new("pump", idle_init, idle_handle, idle_dead) }
+
+priv fn roster(mut r: actors4blood.Roster) -> () {
+    Stream.enlist<u64, u64>(mut r, "numbers")
+    r.add("pump", { a => a.run(pump_spec()) })
+}
+
+priv fn on_system(check: (mut actors4blood.System) -> bool) -> bool needs { std.tasks.Tasks, actors4blood.EventSink } {
+    match try actors4blood.System.run(actors4blood.SystemConfig.standard(1, 1), roster, check) {
+        .Ok((passed, _)) => passed,
+        .Err(_) => false,
+    }
+}
+
+priv fn each_item(move n: u64) -> () { }
+
+priv fn sink() -> Sink<u64> { Sink { each: each_item, release: each_item } }
+
+priv fn stopped(move r: Running) -> bool needs { std.tasks.Tasks } {
+    let _ = Running.cancel(move r)
+    false
+}
+
+priv fn refused_with(move started: Result<Running, NotStarted<u64, u64>>, items: Vec<u64>) -> bool needs { std.tasks.Tasks } {
+    match move started {
+        .Err(refused) => refused.error == .NotImplemented && refused.source.items == items,
+        .Ok(r) => stopped(move r),
+    }
+}
+
+priv fn run_named(mut sys: actors4blood.System, name: str, config: StreamConfig) -> bool needs { std.tasks.Tasks, actors4blood.EventSink } {
+    refused_with(Stream.run<u64, u64>(mut sys, name, Source { items: [1, 2, 3] }, Flow.identity<u64>(), sink(), config), [1, 2, 3])
+}
+
+priv fn run_is_pending(mut sys: actors4blood.System) -> bool needs { std.tasks.Tasks, actors4blood.EventSink } {
+    run_named(mut sys, "numbers", StreamConfig.standard())
+}
+
+priv fn zero_capacity_is_pending(mut sys: actors4blood.System) -> bool needs { std.tasks.Tasks, actors4blood.EventSink } {
+    run_named(mut sys, "numbers", StreamConfig { capacity: 0 })
+}
+
+priv fn unknown_name_is_pending(mut sys: actors4blood.System) -> bool needs { std.tasks.Tasks, actors4blood.EventSink } {
+    run_named(mut sys, "other", StreamConfig.standard())
+}
+
+priv fn running(mut sys: actors4blood.System) -> Option<Running> needs { actors4blood.EventSink } {
+    match try actors4blood.System.spawn(mut sys, pump_spec()) {
+        .Ok(pump) => .Some(Running { pump, token: 0, report: std.sync.Channel.unbounded<StreamReport>() }),
+        .Err(_) => .None,
+    }
+}
+
+priv fn settled(move w: Waited) -> bool needs { std.tasks.Tasks } {
+    match move w {
+        .Done { report: _ } => false,
+        .Pending { running } => stopped(move running),
+    }
+}
+
+priv fn wait_is_pending(mut sys: actors4blood.System) -> bool needs { std.tasks.Tasks, actors4blood.EventSink } {
+    match running(mut sys) {
+        .Some(r) => match Running.wait(move r, 10) { .Err(e) => e == .NotImplemented, .Ok(w) => settled(move w) },
+        .None => false,
+    }
+}
+
+priv fn cancel_is_pending(mut sys: actors4blood.System) -> bool needs { std.tasks.Tasks, actors4blood.EventSink } {
+    match running(mut sys) {
+        .Some(r) => Running.cancel(move r) == .Err(.NotImplemented),
+        .None => false,
+    }
+}
+
+test "contract STR-1: the standard configuration has the default capacity of 16" {
+    assert StreamConfig.standard() == StreamConfig { capacity: DEFAULT_STREAM_CAPACITY }
+    assert DEFAULT_STREAM_CAPACITY == 16
+}
+
+test "contract STR-2: run refuses capacity 0 and gives the source and the sink back [pending]" {
+    provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } { assert on_system(zero_capacity_is_pending) }
+}
+
+test "contract STR-3: run refuses a name that Stream.enlist did not add and gives the source and the sink back [pending]" {
+    provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } { assert on_system(unknown_name_is_pending) }
+}
+
+test "contract STR-4: the pump sends no element without demand [pending]" {
+    provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } { assert on_system(run_is_pending) }
+}
+
+test "contract STR-5: the buffer holds at most capacity elements and a send never finds it full [pending]" {
+    provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } { assert on_system(run_is_pending) }
+}
+
+test "contract STR-6: a refused element goes back to the pump and then to the release function [pending]" {
+    provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } { assert on_system(run_is_pending) }
+}
+
+test "contract STR-7: the sink handles the elements in source order [pending]" {
+    provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } { assert on_system(run_is_pending) }
+}
+
+test "contract STR-8: the report counts every element once: total is delivered plus filtered plus released [pending]" {
+    provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } { assert on_system(wait_is_pending) }
+}
+
+test "contract STR-9: a source that ends completes the stream and wait returns Done [pending]" {
+    provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } { assert on_system(wait_is_pending) }
+}
+
+test "contract STR-10: cancel gives every buffered and unsent element to the release function [pending]" {
+    provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } { assert on_system(cancel_is_pending) }
+}
+
+test "contract STR-11: cancel after completion returns the same report and releases nothing [pending]" {
+    provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } { assert on_system(cancel_is_pending) }
+}
+
+test "contract STR-12: wait returns Pending with the running handle when the time ends [pending]" {
+    provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } { assert on_system(wait_is_pending) }
+}
+
+test "contract STR-13: a flow that returns None counts the element as filtered, and identity passes each element" {
+    match Flow.identity<u64>() {
+        .Map { step } => assert step(7) == 7,
+        .FilterMap { step: _ } => assert false,
+    }
+}

@@ -170,7 +170,7 @@ def check_workflow(text):
     return errors
 
 
-SPEC_MODULES = ["Mailbox", "AskReply", "Supervision"]
+SPEC_MODULES = ["Mailbox", "AskReply", "Supervision", "Stream"]
 SPEC_FILE = re.compile(r"specs/(\w+)\.tla")
 CFG_FILE = re.compile(r"specs/(\w+)(?:\.\w+)?\.cfg")
 
@@ -260,6 +260,20 @@ def check_members(workspace_text, manifests):
                      if m + "/package.blood" in manifests and not re.search(r"^\s*caps:", manifests[m + "/package.blood"], re.M)]
 
 
+CRAP_MEMBERS = re.compile(r"^MEMBERS=\((.*?)\)", re.M)
+
+
+def check_package_lists(texts):
+    """Each package folder must be in the workspace, in the contract check and in the CRAP gate, so a new package is not skipped."""
+    packages = sorted(f[: -len("/package.blood")] for f in texts if re.fullmatch(r"packages/[\w-]+/package\.blood", f))
+    lists = {
+        "workspace.blood": re.findall(r'"([^"]+)"', texts.get("workspace.blood", "").partition("members:")[2].partition("]")[0]),
+        "scripts/check_contracts.py PACKAGES": check_contracts.PACKAGES,
+        "scripts/crap.sh MEMBERS": (CRAP_MEMBERS.search(texts.get("scripts/crap.sh", "")) or [None, ""])[1].split(),
+    }
+    return [f"{name}: does not list {p}" for name, listed in lists.items() for p in packages if p not in listed]
+
+
 def check_git_deps(texts):
     """A package with a Git dependency needs `blood pkg fetch` in the bench script, or a clean checkout has no receipt."""
     has_git = any(f.endswith("package.blood") and ".Git" in t for f, t in texts.items())
@@ -299,6 +313,7 @@ def main():
     errors += check_contracts.check(texts)
     errors += check_specs(texts)
     errors += check_git_deps(texts)
+    errors += check_package_lists(texts)
     needed = [CI_PATH, "scripts/protect-main.sh", ".sandcastle/main.mts", "scripts/precommit.sh"]
     errors += [f"{f}: is missing" for f in needed if f not in texts]
     if all(f in texts for f in needed):

@@ -1,0 +1,7 @@
+namespace actors4blood_streams
+
+@derive(Copy, Eq, Show)
+pub enum Upstream { Demand { n: u64 }, Cancel }
+
+@derive(Eq, Show)
+pub enum Downstream<T> { Element { value: T }, Complete, Cancelled, Failed { error: StreamError } }
