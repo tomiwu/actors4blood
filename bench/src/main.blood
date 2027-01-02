@@ -1,0 +1,10 @@
+namespace bench
+
+pub fn main() fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        let threads = provide { std.tasks.PoolTasks, actors4blood.EventSink.Discard } { measure_all(threaded(), THREAD_REPEATS, load_of) }
+        let inline = provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } { measure_all(inline(), INLINE_REPEATS, load_of) }
+        threads.append_copy(inline)
+        std.sys.Stdio.write_out("${comparison(threads, yardstick(INLINE_REPEATS))}\n")?
+    }
+}

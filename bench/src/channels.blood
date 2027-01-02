@@ -1,0 +1,81 @@
+namespace bench
+
+priv fn sum_all(inbox: std.sync.Channel<u64>) -> u64 {
+    let total = 0u64
+    while (try inbox.recv()) is .Ok(value) { total = total + value }
+    total
+}
+
+priv fn channels_tell(load: Load) -> Result<u64, BenchError> needs { std.tasks.Tasks } {
+    let inbox = std.sync.Channel.new<u64>(MAILBOX)
+    defer std.sync.Channel.release(move inbox)
+    let start = std.perf.now_ns()
+    let total = scope {
+        let consumer = fork { sum_all(inbox) }
+        for _ in 0..load.messages { let _ = inbox.send(1) }
+        std.sync.Channel.close(inbox)
+        consumer.join_ok()
+    }
+    checked(total == load.messages, start)
+}
+
+priv fn serve(requests: std.sync.Channel<u64>, replies: std.sync.Channel<u64>) -> () {
+    while (try requests.recv()) is .Ok(_) { let _ = replies.send(0) }
+}
+
+priv fn request_all(requests: std.sync.Channel<u64>, replies: std.sync.Channel<u64>, asks: u64) -> bool {
+    let ok = true
+    for _ in 0..asks {
+        let sent = requests.send(1) is .Ok(_)
+        ok = sent && (try replies.recv()) is .Ok(0) && ok
+    }
+    ok
+}
+
+priv fn channels_ask(load: Load) -> Result<u64, BenchError> needs { std.tasks.Tasks } {
+    let requests = std.sync.Channel.new<u64>(1)
+    let replies = std.sync.Channel.new<u64>(1)
+    defer std.sync.Channel.release(move requests)
+    defer std.sync.Channel.release(move replies)
+    let start = std.perf.now_ns()
+    let ok = scope {
+        let server = fork { serve(requests, replies) }
+        let ok = request_all(requests, replies, load.messages)
+        std.sync.Channel.close(requests)
+        server.join_ok()
+        ok
+    }
+    checked(ok, start)
+}
+
+priv fn tally_slots(inbox: std.sync.Channel<u64>, slots: u64) -> u64 {
+    let counts = [0u64 for _ in 0..slots]
+    while (try inbox.recv()) is .Ok(slot) { counts[slot] = counts[slot] + 1 }
+    counts.fold(0u64, { sum, n => sum + n })
+}
+
+priv fn deal(inbox: std.sync.Channel<u64>, actors: u64, rounds: u64) -> bool {
+    let ok = true
+    for _ in 0..rounds { for actor in 0..actors { ok = inbox.send(actor) is .Ok(_) && ok } }
+    ok
+}
+
+priv fn join_all(move tasks: Vec<std.tasks.Task<u64, std.tasks.NoError>>) -> u64 needs { std.tasks.Tasks } {
+    let total = 0u64
+    for t in move tasks { total = total + t.join_ok() }
+    total
+}
+
+priv fn channels_many(load: Load) -> Result<u64, BenchError> needs { std.tasks.Tasks } {
+    let inbox = std.sync.Channel.new<u64>(MAILBOX)
+    defer std.sync.Channel.release(move inbox)
+    let start = std.perf.now_ns()
+    let (ok, total) = scope {
+        let tasks = []
+        for _ in 0..load.workers { tasks.push(fork { tally_slots(inbox, load.actors) }) }
+        let ok = deal(inbox, load.actors, load.messages / load.actors)
+        std.sync.Channel.close(inbox)
+        (ok, join_all(move tasks))
+    }
+    checked(ok && total == load.messages, start)
+}

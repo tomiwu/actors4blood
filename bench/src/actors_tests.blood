@@ -1,0 +1,26 @@
+namespace bench
+
+test "actors4blood delivers every message of each scenario" {
+    provide { std.tasks.PoolTasks, actors4blood.EventSink.Discard } {
+        assert actors_tell(SMALL) is .Ok(_)
+        assert actors_ask(SMALL) is .Ok(_)
+        assert actors_many(SMALL) is .Ok(_)
+    }
+}
+
+test "a full mailbox returns the message, and a stopped actor gives no answer" {
+    provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } {
+        let answers = timed(SMALL, { mut sys =>
+            let refs = spawned(mut sys, 2)
+            actors4blood.Ref.stop(refs[0])
+            .Ok(total_of(refs[0]) + (if offer(refs[1], MAILBOX + 1) { 1 } else { 0 }))
+        })
+        assert answers == .Ok(0)
+    }
+}
+
+test "a system that refuses its configuration is a refused run" {
+    provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } {
+        assert timed(Load { messages: 1, actors: 1, workers: 0 }, { mut _sys => .Ok(1) }) == .Err(.Refused)
+    }
+}

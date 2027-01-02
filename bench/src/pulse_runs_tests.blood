@@ -1,0 +1,9 @@
+namespace bench
+
+test "pulse delivers every message of each scenario" {
+    provide { std.tasks.PoolTasks } {
+        assert pulse_tell(SMALL) is .Ok(_)
+        assert pulse_ask(SMALL) is .Ok(_)
+        assert pulse_many(SMALL) is .Ok(_)
+    }
+}

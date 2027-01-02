@@ -1,0 +1,54 @@
+namespace bench
+
+priv fn at(ns: u64) -> Measure { Measure { scenario: .TellInline, library: .Actors4blood, ns_per_op: ns } }
+
+test "a measure is one JSON object" {
+    assert measure_json(at(5)) == "{\"scenario\": \"tell_inline\", \"library\": \"actors4blood\", \"ns_per_op\": 5}"
+}
+
+test "a report lists the measures in order and the yardstick" {
+    assert report_json(true, 7, []) == "{\"ok\": true, \"yardstick_ns\": 7, \"results\": []}"
+    assert report_json(false, 7, [at(1), at(2)]).contains("\"ns_per_op\": 1}, {\"scenario\"")
+    assert report_json(false, 7, [at(1)]).starts_with("{\"ok\": false")
+}
+
+test "every scenario and every library has its own name" {
+    let scenario_names = [scenario_name(s) for s in [Scenario.Tell, .Ask, .Many, .TellInline, .ManyInline]]
+    assert scenario_names == ["tell", "ask", "many", "tell_inline", "many_inline"]
+    assert [library_name(l) for l in [Library.Actors4blood, .Pulse, .Channels]] == ["actors4blood", "pulse", "channels"]
+}
+
+test "the fastest time is the smallest" {
+    assert fastest([30, 10, 20]) == 10
+}
+
+test "a run is checked by its result" {
+    assert checked(true, std.perf.now_ns()) is .Ok(_)
+    assert checked(false, 0) == .Err(.Lost)
+}
+
+test "each load splits into whole mailboxes and whole rounds of actors" {
+    for s in [Scenario.Tell, .Ask, .Many, .TellInline, .ManyInline] {
+        assert load_of(s).messages % load_of(s).actors == 0
+        assert load_of(s).workers > 0
+    }
+    assert load_of(.TellInline).messages % MAILBOX == 0
+}
+
+test "the plans hold every library for every threaded scenario and only inline scenarios inline" {
+    assert threaded().len() == 9
+    assert [p.1 for p in inline() if p.0 == Scenario.TellInline] == [Library.Actors4blood, Library.Channels]
+    assert [p for p in inline() if p.1 == Library.Pulse] == []
+}
+
+test "the fixed loop gives a time and a value that depend on the rounds" {
+    assert spin(0) != spin(1)
+    assert yardstick(1) > 0
+    assert xorshift(1) != 1
+}
+
+test "a comparison is ok only when every run has a measure" {
+    let ok: Result<Measure, BenchError> = .Ok(at(1))
+    assert comparison([ok], 3) == report_json(true, 3, [at(1)])
+    assert comparison([ok, .Err(.Lost)], 3) == report_json(false, 3, [at(1)])
+}

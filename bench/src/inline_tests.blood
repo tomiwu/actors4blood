@@ -1,0 +1,22 @@
+namespace bench
+
+test "the inline runs handle every message on one thread" {
+    provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } {
+        assert inline_actors_tell(Load { messages: 700, actors: 1, workers: 1 }) is .Ok(_)
+        assert inline_actors_many(SMALL) is .Ok(_)
+    }
+}
+
+test "plain channels deliver whole mailboxes inline" {
+    assert inline_channels_tell(Load { messages: 512, actors: 1, workers: 1 }) is .Ok(_)
+}
+
+test "a run that cannot hand over a message is lost" {
+    provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } {
+        let lost = timed(SMALL, { mut sys =>
+            let refs = spawned(mut sys, 1)
+            checked(offer(refs[0], MAILBOX + 1), 0)
+        })
+        assert lost == .Err(.Lost)
+    }
+}

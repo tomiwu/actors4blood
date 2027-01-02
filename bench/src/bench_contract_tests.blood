@@ -4,3 +4,33 @@ test "contract BCH-1: a public benchmark takes a Bencher and returns a u64 that 
     let b = std.perf.Bencher.new("contract")
     assert bench_harness_smoke(mut b) > 0u64
 }
+
+priv const TINY: Load = Load { messages: 512, actors: 8, workers: 2 }
+
+priv fn tiny(_scenario: Scenario) -> Load { TINY }
+
+test "contract BCH-2: each scenario runs for actors4blood, pulse and plain channels and checks every message" {
+    provide { std.tasks.PoolTasks, actors4blood.EventSink.Discard } {
+        let all = measure_all(threaded(), 1, tiny)
+        assert all.len() == 9
+        assert [r for r in all if r is .Err(_)] == []
+        assert [m.library for r in all if r is .Ok(m)].len() == 9
+    }
+}
+
+test "contract BCH-3: the inline scenarios run on one thread and the report holds the yardstick" {
+    provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } {
+        let all = measure_all(inline(), 1, tiny)
+        let measures = [m for r in all if r is .Ok(m)]
+        assert measures.len() == 3
+        assert report_json(true, 5, measures).contains("\"yardstick_ns\": 5")
+        assert report_json(true, 5, measures).contains("\"scenario\": \"many_inline\"")
+    }
+}
+
+test "contract BCH-4: a run that loses a message makes the report fail" {
+    provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } {
+        assert run_once(.TellInline, .Pulse, TINY) == .Err(.Refused)
+        assert report_json(false, 5, []).starts_with("{\"ok\": false")
+    }
+}

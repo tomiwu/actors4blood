@@ -1,0 +1,106 @@
+namespace bench
+
+@derive(Copy, Eq, Show)
+priv enum BenchError { Lost, Refused }
+
+@derive(Copy, Eq, Show)
+priv struct Load { messages: u64, actors: u64, workers: u64 }
+
+@derive(Copy, Eq, Show)
+priv enum Library { Actors4blood, Pulse, Channels }
+
+@derive(Copy, Eq, Show)
+priv enum Scenario { Tell, Ask, Many, TellInline, ManyInline }
+
+@derive(Copy, Eq, Show)
+priv struct Measure { scenario: Scenario, library: Library, ns_per_op: u64 }
+
+priv const MAILBOX: u64 = 256
+
+priv const THREAD_REPEATS: u64 = 5
+
+priv const INLINE_REPEATS: u64 = 15
+
+priv const SPIN_ROUNDS: u64 = 5_000_000
+
+priv fn threaded() -> Vec<(Scenario, Library)> {
+    [(Scenario.Tell, Library.Actors4blood), (Scenario.Tell, Library.Pulse), (Scenario.Tell, Library.Channels),
+     (Scenario.Ask, Library.Actors4blood), (Scenario.Ask, Library.Pulse), (Scenario.Ask, Library.Channels),
+     (Scenario.Many, Library.Actors4blood), (Scenario.Many, Library.Pulse), (Scenario.Many, Library.Channels)]
+}
+
+priv fn inline() -> Vec<(Scenario, Library)> {
+    [(Scenario.TellInline, Library.Actors4blood), (Scenario.ManyInline, Library.Actors4blood),
+     (Scenario.TellInline, Library.Channels)]
+}
+
+priv fn checked(ok: bool, start: u64) -> Result<u64, BenchError> {
+    if ok { .Ok(std.perf.now_ns() - start) } else { .Err(.Lost) }
+}
+
+priv fn load_of(scenario: Scenario) -> Load {
+    match scenario {
+        .Tell => Load { messages: 100_000, actors: 1, workers: 2 },
+        .Ask => Load { messages: 20_000, actors: 1, workers: 2 },
+        .Many => Load { messages: 100_000, actors: 1_000, workers: 4 },
+        .TellInline => Load { messages: 204_800, actors: 1, workers: 1 },
+        .ManyInline => Load { messages: 200_000, actors: 2_000, workers: 1 },
+    }
+}
+
+priv fn scenario_name(scenario: Scenario) -> str {
+    match scenario {
+        .Tell => "tell",
+        .Ask => "ask",
+        .Many => "many",
+        .TellInline => "tell_inline",
+        .ManyInline => "many_inline",
+    }
+}
+
+priv fn library_name(library: Library) -> str {
+    match library {
+        .Actors4blood => "actors4blood",
+        .Pulse => "pulse",
+        .Channels => "channels",
+    }
+}
+
+priv fn measure_json(m: Measure) -> str {
+    "{\"scenario\": \"${scenario_name(m.scenario)}\", \"library\": \"${library_name(m.library)}\", \"ns_per_op\": ${m.ns_per_op}}"
+}
+
+priv fn report_json(ok: bool, yardstick_ns: u64, measures: [Measure]) -> str {
+    let items = measures.fold("", { text, m => if text.len() == 0 { measure_json(m) } else { "${text}, ${measure_json(m)}" } })
+    "{\"ok\": ${ok}, \"yardstick_ns\": ${yardstick_ns}, \"results\": [${items}]}"
+}
+
+priv fn fastest(move times: Vec<u64>) -> u64 {
+    times.sort()
+    times[0]
+}
+
+priv fn xorshift(x: u64) -> u64 {
+    let a = x ^ (x << 13)
+    let b = a ^ (a >> 7)
+    b ^ (b << 17)
+}
+
+priv fn spin(rounds: u64) -> u64 {
+    let x = 88_172_645_463_325_252u64
+    for _ in 0..rounds { x = xorshift(x) }
+    x.black_box()
+}
+
+priv fn timed_spin() -> u64 {
+    let start = std.perf.now_ns()
+    let _ = spin(SPIN_ROUNDS)
+    std.perf.now_ns() - start
+}
+
+priv fn yardstick(repeats: u64) -> u64 { fastest([timed_spin() for _ in 0..repeats]) }
+
+priv fn comparison(all: [Result<Measure, BenchError>], yardstick_ns: u64) -> str {
+    let measures = [m for r in all if r is .Ok(m)]
+    report_json(measures.len() == all.len(), yardstick_ns, measures)
+}
