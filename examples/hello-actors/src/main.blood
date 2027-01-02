@@ -1,0 +1,114 @@
+namespace hello_actors
+
+priv const TIMEOUT_MS: u64 = 5000
+
+@derive(Copy, Eq, Show)
+priv enum DemoError { SendFailed, AskFailed }
+
+@derive(Copy)
+priv struct Results { count: u64, before_failure: u64, after_failure: u64, worker_total: u64 }
+
+priv fn roster(mut r: actors4blood.Roster) -> () {
+    r.add("counter", run_counter)
+    r.add("worker", run_worker)
+}
+
+priv fn sent<M: ?Discard>(
+    move result: Result<(), actors4blood.Rejected<M>>, discard: fn(move M) -> (),
+) -> () fails { DemoError } {
+    match move result {
+        .Ok(_) => (),
+        .Err(refused) => {
+            let actors4blood.Rejected { msg, reason: _ } = move refused
+            discard(move msg)
+            fail DemoError.SendFailed
+        },
+    }
+}
+
+priv fn failed_ask<M: ?Discard>(move failure: actors4blood.AskFailure<M>, discard: fn(move M) -> ()) -> () {
+    match move failure {
+        .NotSent { msg, reason: _ } => discard(move msg),
+        .Unanswered { error: _ } => (),
+    }
+}
+
+priv fn answer<M: ?Discard>(
+    move result: Result<u64, actors4blood.AskFailure<M>>, discard: fn(move M) -> (),
+) -> u64 fails { DemoError } {
+    match move result {
+        .Ok(value) => value,
+        .Err(failure) => {
+            failed_ask(move failure, discard)
+            fail DemoError.AskFailed
+        },
+    }
+}
+
+priv fn run_counter_demo(ref: actors4blood.Ref<CounterMsg>) -> u64 needs { std.tasks.Tasks } fails { DemoError } {
+    sent(actors4blood.Ref.tell(ref, CounterMsg.Increment { by: 2 }, TIMEOUT_MS), discard_counter)?
+    sent(actors4blood.Ref.tell(ref, CounterMsg.Increment { by: 3 }, TIMEOUT_MS), discard_counter)?
+    answer(
+        actors4blood.Ref.ask<CounterMsg, u64>(ref, { move reply => CounterMsg.Get { reply } }, TIMEOUT_MS),
+        discard_counter,
+    )?
+}
+
+priv fn worker_status(ref: actors4blood.Ref<WorkMsg>) -> u64 needs { std.tasks.Tasks } fails { DemoError } {
+    answer(
+        actors4blood.Ref.ask<WorkMsg, u64>(ref, { move reply => WorkMsg.Status { reply } }, TIMEOUT_MS),
+        discard_work,
+    )?
+}
+
+priv fn send_work(ref: actors4blood.Ref<WorkMsg>, move numbers: Vec<u64>) -> () fails { DemoError } {
+    let msg = WorkMsg.Add { numbers: move numbers }
+    sent(actors4blood.Ref.tell(ref, move msg, TIMEOUT_MS), discard_work)?
+}
+
+priv fn run_demo(cr: actors4blood.Ref<CounterMsg>, wr: actors4blood.Ref<WorkMsg>) -> Results
+    needs { std.tasks.Tasks } fails { DemoError } {
+    let count = run_counter_demo(cr)?
+    send_work(wr, [5u64].to_vec())?
+    let before_failure = worker_status(wr)?
+    send_work(wr, [])?
+    let after_failure = worker_status(wr)?
+    let numbers = [10u64, 20, 30].to_vec()
+    send_work(wr, move numbers)?
+    let worker_total = worker_status(wr)?
+    Results { count, before_failure, after_failure, worker_total }
+}
+
+priv fn demo(mut sys: actors4blood.System) -> Result<Results, DemoError>
+    needs { std.tasks.Tasks, actors4blood.EventSink } {
+    let c = try actors4blood.System.spawn(mut sys, counter())
+    let w = try actors4blood.System.spawn(mut sys, worker())
+    match (c, w) {
+        (.Ok(cr), .Ok(wr)) => try run_demo(cr, wr),
+        _ => .Err(.SendFailed),
+    }
+}
+
+priv fn report(result: Results, shutdown: actors4blood.ShutdownReport) -> str {
+    std.text.join([
+        "Counter: ${result.count}",
+        "Worker total before the failed job: ${result.before_failure}",
+        "Worker total after restart: ${result.after_failure}",
+        "Worker total after the next job: ${result.worker_total}",
+        "Stopped actors: ${shutdown.stopped}",
+        "Dead letters: ${shutdown.dead_letters}",
+        "",
+    ].to_vec(), "\n")
+}
+
+priv fn execute() -> str needs { std.tasks.Tasks, actors4blood.EventSink }
+    fails { actors4blood.SystemError, DemoError } {
+    let (result, shutdown) = actors4blood.System.run(actors4blood.SystemConfig.standard(2, 1), roster, demo)?
+    report(result?, shutdown)
+}
+
+pub fn main() fails { std.sys.IoError, actors4blood.SystemError, DemoError } {
+    provide { std.sys.Host, std.tasks.PoolTasks, actors4blood.EventSink.Discard } {
+        std.sys.Stdio.write_out(execute())?
+    }
+}

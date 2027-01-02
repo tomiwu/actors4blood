@@ -13,8 +13,8 @@ The library is the base for a later rewrite of a streaming server from Scala wit
 | Version | Scope |
 |---|---|
 | v0.1 | Core: execution contexts, actors, moved messages, linear Reply, bounded mailboxes, supervision of declared errors, zero-copy sharing, event data hooks, codec interface with JSON |
-| v0.2 | Streams, network adapters (TCP, UDP), agents |
-| v0.3 | Persistence (event sourcing, file and SQLite backends), audit |
+| v0.2 | Streams, network adapters (TCP, UDP), agents, Actor derive |
+| v0.3 | Persistent derive, persistence (event sourcing, file and SQLite backends), snapshots, audit |
 | v0.4 | Telemetry (OpenTelemetry, OTLP export) |
 
 ## 3. Packages (Q20)
@@ -49,6 +49,7 @@ A local test on Blood 0.0.30 proved this form with a `file://` repository.
 5. #3 to #11: implementation module by module, against `docs/contracts.md`.
 6. #12 to #16: tracking epics for v0.2 to v0.4. The loop does not take them.
 7. #35 to #41: v0.2 slices. #42 to #47: v0.3 slices. #48 to #50: v0.4 slices. Each version starts with a design issue that extends `docs/contracts.md` (contracts first).
+8. Derive issues (2027-01-02): #57 to #59 come after #41 and before #42. #60 to #62 come after #42 and before #43.
 
 | Issue | Blocked by |
 |---|---|
@@ -71,8 +72,14 @@ A local test on Blood 0.0.30 proved this form with a `file://` repository.
 | #39 Net: TCP adapters | #38 |
 | #40 Net: UDP adapter | #39 |
 | #41 Agents | #40 |
-| #42 Design: v0.3 contracts and TLA+ model of journal replay | #41 |
-| #43 Persistence: hash-chained journal records | #42 |
+| #57 Design: derive contracts | #41 |
+| #58 Derive: Actor protocol enum and dispatch | #57 |
+| #59 Derive: typed client methods and JSON messages | #58 |
+| #42 Design: v0.3 contracts and TLA+ model of journal replay | #41, #59 |
+| #60 Derive: Persistent events, command dispatch and pure apply | #42, #59 |
+| #61 Derive: snapshot JSON, schema version and migration | #60 |
+| #62 Derive: actor description for event data hooks | #61 |
+| #43 Persistence: hash-chained journal records | #42, #62 |
 | #44 Persistence: backend interface and file backend | #43 |
 | #45 Persistence: SQLite backend | #44 |
 | #46 Persistence: persistent actors and at-least-once | #45 |
@@ -86,6 +93,11 @@ A local test on Blood 0.0.30 proved this form with a `file://` repository.
 ### Development order
 
 - Contracts first, then code module by module (2027-01-01). First write the package contracts and the TLA+ model. Then implement each module against `docs/contracts.md`. A change to a public signature needs an ADR. The contract tests for the package must pass.
+
+### Derives
+
+- Two derives, `@derive(actors4blood.Actor)` and `@derive(actors4blood.Persistent)` (2027-01-02). The user defines an actor as a service, as in the Golem Blood SDK. The derives generate the typed protocol or commands, dispatch, typed clients and JSON. Keep event sourcing: a command returns events, the user writes a pure `apply`, and replay applies only events. Snapshots and events have a schema version. The generated actor description for event data hooks holds names only.
+- The derive design (#57) comes before the derive code. It needs no TLA+ model, because the derives add no new concurrency.
 
 ### Product decisions Q1-Q22
 
@@ -123,9 +135,9 @@ A local test on Blood 0.0.30 proved this form with a `file://` repository.
 | PS3 | Fine-grained PAT for tomiwu/actors4blood only: Contents, Issues, Pull requests, Workflows, Administration, Actions, all read/write. Requested after the repo exists. Name in the loop: `GH_PAT_ACTORS4BLOOD`. |
 | PS4 | `CURSOR_API_KEY` for the Grok reviewer, in `.sandcastle/.env`. `LOOP_WEBHOOK_URL` and `LOOP_WEBHOOK_KEY`, in `/workspace/actors4blood-state/webhook.env`. `CLAUDE_CODE_OAUTH_TOKEN` is available on the box. |
 | PS5 | Blood 0.0.30, Clang 16 or later, workspace of packages, tests in `*_tests.blood`, crap4blood with bloodwork 0.2.1. |
-| PS6 | Required CI jobs: `check`, `lint`, `test`, `build`, `crap`, `bench`, `consumers`, `model`. Issue #2 sets up the first seven jobs. Issue #18 adds `model` and updates branch protection to require it. No `format` job, because Blood has no formatter. Branch protection on main: every job required, force-push off. |
+| PS6 | CI checks: `check`, `lint`, `test`, `build`, `crap`, `bench`, `consumers`, `model`. Issue #2 sets up the first seven jobs. Issue #18 adds `model` and updates branch protection to require it. No `format` job, because Blood has no formatter. CI calls the shared workflow `tomiwu/actions/.github/workflows/blood-ci.yml@v1` for `check`, `lint`, `test` and `build`. The local jobs are `test-loop` (loop tests and the secret-log test), `crap`, `bench`, `consumers` and `model`. The job `gate` needs all of them and succeeds only when every one succeeds. Branch protection on main: only `gate` is required, force-push off. |
 
-GATE=github. GitHub Actions runs the jobs, and branch protection on main requires every job. The loop squash-merges with `--match-head-commit` when every required check on the head SHA has conclusion "success".
+GATE=github. GitHub Actions runs the jobs, and branch protection on main requires only the check `gate`. The loop squash-merges with `--match-head-commit` when every required check on the head SHA has conclusion "success".
 
 ### Model use
 
@@ -186,8 +198,8 @@ GATE=github. GitHub Actions runs the jobs, and branch protection on main require
 
 ## 8. Later versions (milestone list)
 
-- v0.2: streams (Source, Flow, Sink, bounded buffers, cancellation), TCP and UDP adapters, agents that run and talk to each other.
-- v0.3: event-sourced persistence, file and SQLite backends, plugin interface, hash-chained journal, optional HMAC, restore after failure, audit log.
+- v0.2: streams (Source, Flow, Sink, bounded buffers, cancellation), TCP and UDP adapters, agents that run and talk to each other, derive design, `@derive(actors4blood.Actor)`.
+- v0.3: `@derive(actors4blood.Persistent)`, JSON snapshots and schema migration, actor description for event data hooks, event-sourced persistence, file and SQLite backends, plugin interface, hash-chained journal, optional HMAC, restore after failure, audit log.
 - v0.4: telemetry events, OpenTelemetry and OTLP export.
 - Later: protobuf codec with `pkg/proto` and `bproto`.
 

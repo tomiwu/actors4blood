@@ -1,0 +1,36 @@
+namespace hello_actors
+
+priv linear enum CounterMsg {
+    Increment { by: u64 }
+    Get { reply: actors4blood.Reply<u64> }
+}
+
+priv fn get(n: u64, move reply: actors4blood.Reply<u64>) -> () {
+    let _ = actors4blood.Reply.send(move reply, n)
+}
+
+priv fn on_counter(move count: u64, move msg: CounterMsg) -> Result<actors4blood.Next<u64>, actors4blood.ActorError> {
+    match move msg {
+        .Increment { by } => .Ok(.Continue { state: count + by }),
+        .Get { reply } => {
+            get(count, move reply)
+            .Ok(.Continue { state: count })
+        },
+    }
+}
+
+// A message that the actor cannot handle cancels its Reply.
+priv fn discard_counter(move msg: CounterMsg) -> () {
+    match move msg {
+        .Increment { by: _ } => { },
+        .Get { reply } => actors4blood.Reply.cancel(move reply),
+    }
+}
+
+priv fn zero() -> Result<u64, actors4blood.ActorError> { .Ok(0) }
+
+priv fn counter() -> actors4blood.ActorSpec<u64, CounterMsg> {
+    actors4blood.ActorSpec.new("counter", zero, on_counter, discard_counter)
+}
+
+priv fn run_counter(a: actors4blood.Activation) -> actors4blood.Outcome { a.run(counter()) }
