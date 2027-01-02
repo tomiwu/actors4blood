@@ -1,4 +1,4 @@
 Workspace {
-    members: ["packages/actors4blood", "packages/actors4blood-testkit", "packages/actors4blood-streams", "packages/actors4blood-net", "packages/actors4blood-agents", "bench", "examples"]
+    members: ["packages/actors4blood", "packages/actors4blood-testkit", "packages/actors4blood-streams", "packages/actors4blood-net", "packages/actors4blood-agents", "bench", "examples", "examples/hello-actors"]
     toolchain: "0.0.30"
 }
