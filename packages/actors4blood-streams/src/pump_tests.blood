@@ -1,0 +1,172 @@
+namespace actors4blood_streams
+
+priv fn no_tape() -> Result<u64, actors4blood.ActorError> {
+    .Err(actors4blood.ActorError { reason: "a subscriber gets its tape from spawn_with" })
+}
+
+priv fn record(move tape: u64, move m: Downstream<u64>) -> Result<actors4blood.Next<u64>, actors4blood.ActorError> {
+    std.hot.with_box_mut<Vec<Downstream<u64>>, ()>(tape, { log => log.push(m.clone()) })
+    .Ok(.Continue { state: tape })
+}
+
+priv fn subscriber_spec(config: StreamConfig) -> actors4blood.ActorSpec<u64, Downstream<u64>> {
+    let spec = actors4blood.ActorSpec.new("subscriber", no_tape, record, { move _m => () })
+    spec.capacity = buffer_places(config)
+    spec
+}
+
+priv fn run_subscriber(a: actors4blood.Activation) -> actors4blood.Outcome { a.run(subscriber_spec(StreamConfig.standard())) }
+
+priv fn test_roster(mut r: actors4blood.Roster) -> () {
+    enlist_pump<u64>(mut r, "numbers")
+    r.add("subscriber", run_subscriber)
+}
+
+priv fn tape_is(tape: u64, expected: Vec<Downstream<u64>>) -> bool {
+    std.hot.with_box<Vec<Downstream<u64>>, bool>(tape, { log => log == expected })
+}
+
+priv fn elements(values: Vec<u64>) -> Vec<Downstream<u64>> { [Downstream.Element { value: v } for v in values] }
+
+priv fn on_subscriber(config: StreamConfig, check: (mut actors4blood.System, actors4blood.Ref<Downstream<u64>>, u64) -> bool) -> bool
+    needs { std.tasks.Tasks, actors4blood.EventSink } {
+    let tape = std.hot.box_new<Vec<Downstream<u64>>>([])
+    let passed = match try actors4blood.System.run(actors4blood.SystemConfig.standard(1, 1), test_roster, { mut sys =>
+        match try actors4blood.System.spawn_with(mut sys, subscriber_spec(config), tape) {
+            .Ok(sub) => check(mut sys, sub, tape),
+            .Err(_) => false,
+        }
+    }) {
+        .Ok((ok, _)) => ok,
+        .Err(_) => false,
+    }
+    std.hot.box_drop<Vec<Downstream<u64>>>(tape)
+    passed
+}
+
+priv fn started(mut sys: actors4blood.System, sub: actors4blood.Ref<Downstream<u64>>, items: Vec<u64>, config: StreamConfig)
+    -> Option<actors4blood.Ref<Upstream>> needs { actors4blood.EventSink } {
+    (try spawn_pump<u64>(mut sys, "numbers", pump_of(Source { items: items.clone() }, sub), config)).ok()
+}
+
+priv fn grant(mut sys: actors4blood.System, pump: actors4blood.Ref<Upstream>, n: u64) -> bool {
+    actors4blood.Ref.try_tell(pump, Upstream.Demand { n }).is_ok() && actors4blood.System.run_ready(mut sys) is .Some(_)
+}
+
+priv fn with_pump(items: Vec<u64>, config: StreamConfig, check: (mut actors4blood.System, actors4blood.Ref<Upstream>, u64) -> bool) -> bool
+    needs { std.tasks.Tasks, actors4blood.EventSink } {
+    on_subscriber(config, { mut sys, sub, tape =>
+        match started(mut sys, sub, items, config) {
+            .Some(pump) => check(mut sys, pump, tape),
+            .None => false,
+        }
+    })
+}
+
+priv fn pump_with_credit(sub: actors4blood.Ref<Downstream<u64>>, move items: Vec<u64>, credit: u64) -> Pump<u64> {
+    let p = pump_of(Source { items }, sub)
+    p.credit = credit
+    p
+}
+
+priv fn follows_demand(mut sys: actors4blood.System, pump: actors4blood.Ref<Upstream>, tape: u64) -> bool {
+    actors4blood.System.run_ready(mut sys) is .Some(_) && tape_is(tape, []) &&
+        grant(mut sys, pump, 2) && tape_is(tape, elements([1, 2])) &&
+        grant(mut sys, pump, 1) && tape_is(tape, elements([1, 2, 3]))
+}
+
+priv fn stays_in_buffer(mut sys: actors4blood.System, sub: actors4blood.Ref<Downstream<u64>>, tape: u64) -> bool {
+    let p = pump_with_credit(sub, [1, 2, 3, 4, 5, 6], 2)
+    emit(mut p)
+    let held = p.rest == [6, 5, 4, 3] && p.credit == 0
+    emit(mut p)
+    held && p.rest.len() == 4 && actors4blood.System.run_ready(mut sys) is .Some(_) && tape_is(tape, elements([1, 2]))
+}
+
+priv fn refused_stays_with_pump(mut sys: actors4blood.System, sub: actors4blood.Ref<Downstream<u64>>, tape: u64) -> bool {
+    let p = pump_with_credit(sub, [1, 2, 3, 4, 5, 6], 10)
+    emit(mut p)
+    let held = p.rest == [6, 5, 4] && p.credit == 0
+    p.credit = 1
+    held && actors4blood.System.run_ready(mut sys) is .Some(_) && tape_is(tape, elements([1, 2, 3])) &&
+        { emit(mut p); p.rest == [6, 5] } && actors4blood.System.run_ready(mut sys) is .Some(_) &&
+        tape_is(tape, elements([1, 2, 3, 4]))
+}
+
+priv fn completes_in_order(mut sys: actors4blood.System, pump: actors4blood.Ref<Upstream>, tape: u64) -> bool {
+    grant(mut sys, pump, 5) && tape_is(tape, [
+        Downstream.Element { value: 1 }, Downstream.Element { value: 2 }, Downstream.Element { value: 3 },
+        Downstream.Complete,
+    ])
+}
+
+priv fn empty_source_completes(mut sys: actors4blood.System, pump: actors4blood.Ref<Upstream>, tape: u64) -> bool {
+    grant(mut sys, pump, 1) && tape_is(tape, [Downstream.Complete]) &&
+        actors4blood.Ref.try_tell(pump, Upstream.Demand { n: 1 }).is_err()
+}
+
+test "a source without elements completes at the first demand and stops the pump" {
+    provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } {
+        assert with_pump([], StreamConfig { capacity: 2 }, empty_source_completes)
+    }
+}
+
+priv fn retry_complete(mut sys: actors4blood.System, move state: Pump<u64>, tape: u64) -> bool {
+    actors4blood.System.run_ready(mut sys) is .Some(_) && tape_is(tape, elements([1, 2])) &&
+        on_demand(move state, 1) is .Stop && actors4blood.System.run_ready(mut sys) is .Some(_) &&
+        tape_is(tape, [Downstream.Element { value: 1 }, Downstream.Element { value: 2 }, Downstream.Complete])
+}
+
+priv fn refused_complete_is_retried(
+    mut sys: actors4blood.System, sub: actors4blood.Ref<Downstream<u64>>, tape: u64,
+) -> bool {
+    match move on_demand(pump_with_credit(sub, [1, 2], 0), 5) {
+        .Continue { state } => state.rest.is_empty() && retry_complete(mut sys, move state, tape),
+        .Stop => false,
+    }
+}
+
+priv fn ignores_cancel(mut sys: actors4blood.System, pump: actors4blood.Ref<Upstream>, tape: u64) -> bool {
+    actors4blood.Ref.try_tell(pump, Upstream.Cancel).is_ok() && grant(mut sys, pump, 1) && tape_is(tape, elements([1]))
+}
+
+priv fn spawned_full_buffer(mut sys: actors4blood.System, pump: actors4blood.Ref<Upstream>, tape: u64) -> bool {
+    grant(mut sys, pump, 10) && tape_is(tape, elements([1, 2, 3])) &&
+        grant(mut sys, pump, 1) && tape_is(tape, elements([1, 2, 3, 4]))
+}
+
+priv fn full_error(mut _sys: actors4blood.System, sub: actors4blood.Ref<Downstream<u64>>, tape: u64) -> bool {
+    tape_is(tape, []) && actors4blood.Ref.try_tell(sub, Downstream.Element { value: 1 }).is_ok() &&
+        actors4blood.Ref.try_tell(sub, Downstream.Element { value: 2 }).is_ok() &&
+        match move actors4blood.Ref.try_tell(sub, Downstream.Element { value: 3 }) {
+            .Err(rejected) => {
+                let actors4blood.Rejected { msg, reason } = move rejected
+                reason == .Full && msg == Downstream.Element { value: 3 }
+            },
+            .Ok(_) => false,
+        }
+}
+
+test "a Complete that the full buffer refuses stays to send and the pump keeps running" {
+    provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } {
+        assert on_subscriber(StreamConfig { capacity: 1 }, refused_complete_is_retried)
+    }
+}
+
+test "a pump ignores Cancel until the cancel path exists" {
+    provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } {
+        assert with_pump([1, 2], StreamConfig { capacity: 2 }, ignores_cancel)
+    }
+}
+
+test "a spawned pump keeps a refused element and sends it after the next demand" {
+    provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } {
+        assert with_pump([1, 2, 3, 4, 5, 6], StreamConfig { capacity: 2 }, spawned_full_buffer)
+    }
+}
+
+test "a full buffer returns the refused element inside the error" {
+    provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } {
+        assert on_subscriber(StreamConfig { capacity: 1 }, full_error)
+    }
+}
