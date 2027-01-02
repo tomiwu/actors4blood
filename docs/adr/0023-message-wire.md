@@ -8,9 +8,9 @@ Issue #59 makes `@derive(actors4blood.Actor)` generate `<Service>.Msg.encode` an
 
 ## Decision
 
-- The core has a public struct `MessageWire` and five public functions: `open`, `field`, `entry`, `encode` and `unknown`. Their signatures are in `docs/contracts.md`, section 3.12.
+- The core has a public struct `MessageWire` and six public functions: `open`, `field`, `entry`, `encode`, `unknown` and `unit`. Their signatures are in `docs/contracts.md`, section 3.12.
 - The generated `encode` borrows the message. It calls `MessageWire.entry` for each field and `MessageWire.encode` for the tag. A variant without fields is a JSON string. A variant with fields is an object with one key, the variant name.
-- The generated `decode` calls `MessageWire.open`, matches the tag, and reads each field with `MessageWire.field`. An unknown tag gives `MessageWire.unknown`.
+- The generated `decode` calls `MessageWire.open`, matches the tag, and reads each field with `MessageWire.field`. A variant without fields calls `MessageWire.unit`. An unknown tag gives `MessageWire.unknown`. `std.Json` accepts a unit variant as a string or as an object with an empty payload. Any other payload of a unit variant is `Malformed`.
 - A variant with a `Reply` is never written or read. Both generated functions give `HoldsReply { tag }` for it.
 - A program does not call `MessageWire`. The generated code calls it. The payload field of the struct is private.
 
@@ -21,4 +21,4 @@ Issue #59 makes `@derive(actors4blood.Actor)` generate `<Service>.Msg.encode` an
 
 ## Signature set
 
-Signature set: 8c95e9e6b6598e7e2e6971e151f222998f588fc7a87f0c0cae56cff4505de9ad
+Signature set: 4815d791e6f7308e8ae3f18d22f4a1e143f67797eae65bfe757dc33baaf0774c

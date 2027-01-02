@@ -19,7 +19,7 @@ pub fn MessageWire.open(text: str) -> MessageWire fails { MessageError } {
 }
 
 pub fn MessageWire.field<T: std.Json>(w: MessageWire, name: str) -> T fails { MessageError } {
-    let .Some(body) = w.payload.clone() else { fail malformed(0) }
+    let .Some(body) = w.payload else { fail malformed(0) }
     let got = body.get(name) catch { _ => fail malformed(0) }
     std.json.decode<T>(std.json.encode(got)) catch { e => fail bad_json(e) }
 }
@@ -31,3 +31,12 @@ pub fn MessageWire.encode(tag: str, entries: Vec<str>) -> str {
 }
 
 pub fn MessageWire.unknown(w: MessageWire) -> MessageError { .UnknownTag { tag: w.tag.clone() } }
+
+priv fn empty_object(body: std.json.Value) -> bool { body.is_object() && body.len() == 0 }
+
+pub fn MessageWire.unit(w: MessageWire) -> () fails { MessageError } {
+    match w.payload {
+        .None => (),
+        .Some(body) => if empty_object(body) { () } else { fail malformed(0) },
+    }
+}

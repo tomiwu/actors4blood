@@ -22,9 +22,10 @@ priv fn entry_call(mut b: std.meta.Builder, s: std.meta.Schema, f: std.meta.Fiel
 }
 
 priv fn encode_arm(mut b: std.meta.Builder, s: std.meta.Schema, op: std.meta.OpSig) -> std.meta.MatchArm fails { std.meta.Refused } {
-    let fields = if has_reply(s, op) { [] } else { message_fields(op) }
+    let reply = has_reply(s, op)
+    let fields = if reply { [] } else { message_fields(op) }
     let pat = std.meta.variant_bind_pat(mut b, std.meta.emitted_def(0), variant_name(op), "", fields)
-    if has_reply(s, op) {
+    if reply {
         return std.meta.arm(mut b, pat, variant_call(mut b, s, "std.Result", "Err", message_error(mut b, s, "HoldsReply", variant_name(op))?)?)
     }
     let entries = std.meta.push_expr(mut b, .List { items: [std.meta.ListItem.Value { expr: entry_call(mut b, s, f)? } for f in fields], clause: .None })
@@ -55,18 +56,23 @@ priv fn built_message(mut b: std.meta.Builder, s: std.meta.Schema, op: std.meta.
     variant_call(mut b, s, "std.Result", "Ok", msg)?
 }
 
+priv fn unit_body(mut b: std.meta.Builder, s: std.meta.Schema, op: std.meta.OpSig) -> std.meta.Expr fails { std.meta.Refused } {
+    let call = used_call(mut b, s, "actors4blood.MessageWire.unit", [], [std.meta.local(mut b, "wire")].to_vec())?
+    std.meta.block_tail(mut b, [std.meta.push_expr(mut b, .Propagate { value: call })], built_message(mut b, s, op)?)
+}
+
+priv fn bound_fields(mut b: std.meta.Builder, s: std.meta.Schema, op: std.meta.OpSig) -> std.meta.Expr fails { std.meta.Refused } {
+    let fields = message_fields(op)
+    fields.reverse()
+    fields.fold(built_message(mut b, s, op)?, { inner, f => std.meta.let_expr(mut b, f.name, f.ty, field_read(mut b, s, f)?, inner) })
+}
+
 priv fn decode_arm(mut b: std.meta.Builder, s: std.meta.Schema, op: std.meta.OpSig) -> std.meta.MatchArm fails { std.meta.Refused } {
     let pat = std.meta.str_pat(mut b, variant_name(op))
     if has_reply(s, op) {
         return std.meta.arm(mut b, pat, variant_call(mut b, s, "std.Result", "Err", message_error(mut b, s, "HoldsReply", variant_name(op))?)?)
     }
-    let body = built_message(mut b, s, op)?
-    let fields = message_fields(op)
-    fields.reverse()
-    for f in fields {
-        let value = field_read(mut b, s, f)?
-        body = std.meta.let_expr(mut b, f.name, f.ty, value, body)
-    }
+    let body = if message_fields(op).is_empty() { unit_body(mut b, s, op)? } else { bound_fields(mut b, s, op)? }
     std.meta.arm(mut b, pat, body)
 }
 

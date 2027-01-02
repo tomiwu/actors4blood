@@ -505,6 +505,8 @@ pub fn MessageWire.encode(tag: str, entries: Vec<str>) -> str
 
 pub fn MessageWire.unknown(w: MessageWire) -> MessageError
 
+pub fn MessageWire.unit(w: MessageWire) -> () fails { MessageError }
+
 pub struct MigrationError { reason: str }
 
 pub enum RecordError {
@@ -549,7 +551,7 @@ pub fn Derive.stage(kind: DeriveKind) -> DeriveStage
 |---|---|---|---|
 | `Actor`, `Persistent` | The names of the two derives. A service has at most one of them. | No operation. The deriver of each is added by its slice. | None. |
 | `MessageError` | Why JSON of a message fails. `Malformed { at }`: invalid text. `UnknownTag`: no variant has the tag. `HoldsReply`: the variant holds a `Reply` (DRV-13). | None. | Owns its fields. |
-| `MessageWire` | Helper of the generated `Msg.encode` and `Msg.decode` (ADR 0023). A program does not call it. `open` reads the externally tagged text: a JSON string, or an object with one key. `field` reads one field of the payload as `T`. `entry` writes one `"name":value` pair. `encode` joins the pairs under the tag. `unknown` is the `UnknownTag` error of a tag. | `open` and `field` give `Malformed { at }` for invalid text, a missing field or a field of the wrong type. They never trap. | `open` moves the parsed value into the wire. The others borrow. |
+| `MessageWire` | Helper of the generated `Msg.encode` and `Msg.decode` (ADR 0023). A program does not call it. `open` reads the externally tagged text: a JSON string, or an object with one key. `field` reads one field of the payload as `T`. `entry` writes one `"name":value` pair. `encode` joins the pairs under the tag. `unknown` is the `UnknownTag` error of a tag. `unit` checks that a variant without fields has no payload, or an empty object. | `open`, `field` and `unit` give `Malformed { at }` for invalid text, a missing field or a field of the wrong type. They never trap. | `open` moves the parsed value into the wire. The others borrow. |
 | `MigrationError` | Why a user migration fails. | `reason` is text for people. | Owns its fields. |
 | `RecordError` | Why a snapshot or an event record is refused (DRV-18). `UnknownVersion`: the record is newer than `latest`. `Migration`: the migration from version `from` failed. | None. | Owns its fields. |
 | `RecordKind` | Tells `Account.migrate` what it migrates. | None. | Copy. |

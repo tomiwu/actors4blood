@@ -23,9 +23,18 @@ priv fn decode_fault(text: str) -> Option<actors4blood.MessageError> { Note.Msg.
 
 priv fn hard() -> str { "a \"q\" \\ b\n\t\u{1} é" }
 
+priv fn written(text: str) -> Option<str> {
+    match Note.Msg.decode(text) {
+        .Ok(.Write { text: got }) => .Some(got),
+        .Ok(_) => .None,
+        .Err(_) => .None,
+    }
+}
+
 test "a variant without a field is a JSON string" {
     assert sent(Note.Msg.Clear) == "\"Clear\""
     assert again("\"Clear\"") == "\"Clear\""
+    assert again("{\"Clear\":{}}") == "\"Clear\""
 }
 
 test "a variant with fields is an object with one key" {
@@ -35,6 +44,7 @@ test "a variant with fields is an object with one key" {
 
 test "a round trip keeps a string with quotes, backslashes and control characters" {
     let text = sent(Note.Msg.Write { text: hard() })
+    assert written(text) == .Some(hard())
     assert again(text) == text
     let wide = sent(Note.Msg.Place { text: hard(), line: 18446744073709551615, bold: false })
     assert again(wide) == wide
@@ -57,6 +67,11 @@ test "decode refuses broken JSON, a missing field and a wrong type" {
     assert decode_fault("{\"Write\":{}}") is .Some(.Malformed { .. })
     assert decode_fault("\"Write\"") is .Some(.Malformed { .. })
     assert decode_fault("{\"Write\":{\"text\":4}}") is .Some(.Malformed { .. })
+    assert decode_fault("{\"Write\":4}") is .Some(.Malformed { .. })
     assert decode_fault("{\"Write\":{\"text\":\"x\"},\"Clear\":{}}") is .Some(.Malformed { .. })
     assert decode_fault("{\"Place\":{\"text\":\"x\",\"line\":-1,\"bold\":true}}") is .Some(.Malformed { .. })
+    assert decode_fault("{\"Clear\":null}") is .Some(.Malformed { .. })
+    assert decode_fault("{\"Clear\":[]}") is .Some(.Malformed { .. })
+    assert decode_fault("{\"Clear\":1}") is .Some(.Malformed { .. })
+    assert decode_fault("\"Clear\" trailing") is .Some(.Malformed { .. })
 }
