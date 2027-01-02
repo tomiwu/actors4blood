@@ -147,7 +147,7 @@ pub linear struct Reply<R> { priv sink: std.sync.Sink<R> }
 
 pub enum AskFailure<M> { NotSent { msg: M, reason: RejectReason }, Unanswered { error: AskError } }
 
-pub fn Ref.id<M>(r: Ref<M>) -> ActorId
+pub fn Ref.id<M: ?Discard>(r: Ref<M>) -> ActorId
 
 pub fn Ref.tell<M: ?Discard + std.Portable>(r: Ref<M>, move msg: M, timeout_ms: u64) -> Result<(), Rejected<M>>
 
@@ -949,9 +949,11 @@ Decisions for Blood 0.0.30:
 
 - A turn is one handler call. The step function cannot capture or block, so it returns the messages that it wants to send in its `Outcome`. The runtime sends them after the turn, with `Ref.try_tell`. Only the runtime holds the directory.
 - A message that the runtime cannot deliver comes back to the sender as `Input.Undelivered`, in its next turn. The agent then decides what to do. Nothing is dropped.
+- A stored `fn` cannot hold a state, a box or a message, and it cannot reach a worker (ADR 0019). So the behavior of an agent is a type that implements the trait `Behavior<M>`. The state of the agent is a value of that type, and `lost` and `stopped` have no `self`, so the runtime calls them without a value.
 - A `Reply` never reaches the step function. The runtime ends it after the turn with the `answer` of the outcome (`Reply.send`), or with `Reply.cancel` (section 3.5). The step function sees only `wants_answer`.
 - A turn budget stops a loop of agents that talk to each other for ever. A turn after the budget fails with a declared error, and supervision decides (section 3.7).
 - A directory is a shared handle in a `std.hot` box (ADR 0010). All copies see the same names. An agent can send to an agent that starts later.
+- A watcher hears the stop of an agent through `actors4blood.Ref.watch(target, watcher)`. The runtime calls `Behavior.stopped` of the watcher with the `StopNotice` and sends the result as a message with an empty `from`.
 - The events are the events of the core. Each turn is one activation of an actor, so `Enqueued`, `Handled`, `Failed` and `Stopped` describe it. `Directory.lookup` and `Ref.id` give the `ActorId` of an agent name. Agents add no event type.
 - A roster names roles with fixed types. `Agent.enlist<S, M>(roster, role)` adds the role. `AgentSpec.role` names it. `AgentSpec.name` is the unique name of the agent.
 
@@ -982,13 +984,12 @@ pub linear enum Envelope<M> {
     Ask { from: str, body: M, reply: actors4blood.Reply<M> }
 }
 
-pub struct AgentSpec<S, M> {
-    name: str
-    role: str
-    budget: Budget
-    init: fn() -> Result<S, actors4blood.ActorError>
-    step: fn(move S, move Input<M>) -> Result<Outcome<S, M>, actors4blood.ActorError>
-    lost: fn(move M) -> ()
+pub struct AgentSpec<S, M> { name: str, role: str, budget: Budget, state: S }
+
+pub trait Behavior<M> {
+    fn step(move s: Self, move input: Input<M>) -> Result<Outcome<Self, M>, actors4blood.ActorError>
+    fn lost(move body: M) -> ()
+    fn stopped(notice: actors4blood.StopNotice) -> Option<M>
 }
 
 pub const DEFAULT_MAX_TURNS: u64 = 1000
@@ -1001,11 +1002,11 @@ pub fn Directory.new<M>() -> Directory<M>
 
 pub fn Directory.lookup<M>(d: Directory<M>, name: str) -> Option<actors4blood.Ref<Envelope<M>>>
 
-pub fn Agent.enlist<S: std.Portable + std.Storable, M: std.Portable + std.Storable>(
+pub fn Agent.enlist<S: Behavior<M> + std.Portable + std.Storable, M: std.Portable + std.Storable>(
     mut r: actors4blood.Roster, role: str,
 ) -> ()
 
-pub fn Agent.spawn<S: std.Portable + std.Storable, M: std.Portable + std.Storable>(
+pub fn Agent.spawn<S: Behavior<M> + std.Portable + std.Storable, M: std.Portable + std.Storable>(
     mut sys: actors4blood.System, d: Directory<M>, move spec: AgentSpec<S, M>,
 ) -> actors4blood.Ref<Envelope<M>> needs { actors4blood.EventSink } fails { AgentError }
 
@@ -1030,13 +1031,14 @@ pub fn version() -> str
 | `Outcome<S, M>` | The result of a turn: the new state, the messages to send, the answer and the next step. | `answer` is used only for an input with `wants_answer`. | Moves all fields. |
 | `AgentFailure<M>` | Why `tell` or `ask` has no value. `Unknown`: no agent has the name. `Refused`: the mailbox refused the message. `Unanswered`: the ask got no answer. | `Unknown` and `Refused` return the body. | Moves the body back. |
 | `Envelope<M>` | The mailbox message of an agent. `Ask` holds the `Reply`. | The runtime ends each `Reply` (**AGT-10**). | Linear. |
-| `AgentSpec<S, M>` | Everything that `Agent.spawn` needs. `init` builds the state. `step` runs one turn. `lost` takes each message that the agent does not handle. | `name` is unique in the directory. `role` is the role of `Agent.enlist`. The functions capture nothing and do not block. | Owns its fields. `spawn` takes it by move. |
+| `AgentSpec<S, M>` | Everything that `Agent.spawn` needs. `state` is the first state. | `name` is unique in the directory. `role` is the role of `Agent.enlist`. | Owns its fields. `spawn` takes it by move. |
+| `Behavior<M>` | What an agent does. `step` runs one turn and takes the state. `lost` takes each message that the agent does not handle. `stopped` turns the stop of a watched agent into a message, or into `None`. | `lost` and `stopped` have no state: the runtime calls them by type. None of them blocks. | `step` moves the state and the input. |
 | `DEFAULT_MAX_TURNS` | The budget of `Budget.standard`. | Value 1000. | Constant. |
 | `Directory<M>` | The names of the agents and their refs. | All copies see the same names. | Copy. |
 | `Budget.standard` | A budget with `DEFAULT_MAX_TURNS`. | It cannot fail. | Returns a new value. |
 | `Directory.new` | An empty directory. | It cannot fail. | Returns a new value. |
 | `Directory.lookup` | Gives the ref of an agent. | `None` for an unknown name. | Returns a copy of the ref. |
-| `Agent.enlist` | Adds the role for the state type `S` and the message type `M` to a roster. | Call it in the roster function of each system that runs agents. | Borrows the roster. |
+| `Agent.enlist` | Adds the role for the behavior type `S` and the message type `M` to a roster. | Call it in the roster function of each system that runs agents. | Borrows the roster. |
 | `Agent.spawn` | Starts an agent and adds its name to the directory. | Post: the ref is valid, and `lookup` finds the name. It fails with `AgentError`, and creates no actor, in the cases of **AGT-2** and **AGT-3**. | Moves the spec. Borrows the system for the call. |
 | `Agent.tell` | Sends a message to an agent, and never waits. | `from` is the name that the receiver sees. `Err` returns the body. | Moves the body. |
 | `Agent.ask` | Sends a message with a `Reply`, and waits for the answer. | Do not call it in a handler. With `Tasks.Deterministic` in `body` it ends with `Timeout`. | Moves the body. The answer moves to the caller. |
@@ -1049,9 +1051,10 @@ pub fn version() -> str
 - **AGT-5** `Agent.tell` never waits. A mailbox that is full or stopped gives `Err(Refused { body, reason })` with the same body (MBX-4).
 - **AGT-6** An agent does one turn for each `Envelope`, in mailbox order (ACT-2). The turn calls `step` with `Input.Message`. The `state` of the outcome is the state of the next turn.
 - **AGT-7** After a turn, the runtime sends each `Outgoing` in list order with `Ref.try_tell`. It never waits. The receiver sees `from` as the name of the sending agent.
-- **AGT-8** A message that the runtime cannot deliver (unknown name, full mailbox, stopped agent) is kept in the state of the sender. The next turn gets it as `Input.Undelivered { to, body, reason }` before any `Message`. An agent that stops with such messages passes each of them to `lost`.
+- **AGT-8** A message that the runtime cannot deliver (unknown name, full mailbox, stopped agent) is kept in the state of the sender. An unknown name gives the reason `Stopped`. The next turn gets it as `Input.Undelivered { to, body, reason }` before any `Message`. An agent that stops with such messages passes each of them to `lost`. A stop of the whole system drops them, because Blood 0.0.30 gives a stopping state no hook (ADR 0019).
 - **AGT-9** For an `Ask` the turn must set `answer`. The runtime then calls `Reply.send` with it. When `answer` is `None`, or when the step returns `Err`, the runtime calls `Reply.cancel`, and the asker gets `Unanswered { error: Abandoned }`. After `timeout_ms` the asker gets `Unanswered { error: Timeout }`.
 - **AGT-10** Each `Reply` in an `Envelope` ends exactly once. This includes the envelopes that the agent does not handle because it stops: `dead_letter` cancels the reply and calls `lost` with the body (SUP-7).
-- **AGT-11** After `max_turns` turns the next turn does not call `step`. It returns `Err(ActorError { reason: "turn budget" })`, so supervision decides (ACT-3). The count of turns restarts after a restart of the actor.
+- **AGT-11** After `max_turns` turns the next turn does not call `step`. It returns `Err(ActorError { reason: "turn budget" })`, so supervision decides (ACT-3). An agent has the stopping supervision, so it stops. A turn is one `Envelope` with the `Undelivered` inputs that came before it.
 - **AGT-12** A turn with `next: Stop` stops the agent with `StopReason.Requested` (ACT-4).
 - **AGT-13** `Directory.lookup` gives the ref of a started agent. `Ref.id` of that ref is the `ActorId` in the events of the core.
+- **AGT-14** A watcher of an agent gets `Behavior.stopped` as a message when the agent stops. The reason is the reason of the stop.

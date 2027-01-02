@@ -7,7 +7,7 @@ pub linear struct Reply<R> { priv sink: std.sync.Sink<R> }
 
 pub enum AskFailure<M> { NotSent { msg: M, reason: RejectReason }, Unanswered { error: AskError } }
 
-pub fn Ref.id<M>(r: Ref<M>) -> ActorId { r.id }
+pub fn Ref.id<M: ?Discard>(r: Ref<M>) -> ActorId { r.id }
 
 pub fn Ref.tell<M: ?Discard + std.Portable>(r: Ref<M>, move msg: M, timeout_ms: u64) -> Result<(), Rejected<M>> {
     let .Some(mail) = share_mail<M>(r.order.mail) else { return .Err(Rejected { msg, reason: .Stopped }) }

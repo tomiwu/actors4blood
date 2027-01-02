@@ -1,0 +1,106 @@
+namespace actors4blood_agents
+
+priv fn failing_step_loses_the_rest(mut sys: actors4blood.System) -> bool needs { actors4blood.EventSink } {
+    let d = Directory.new<Msg>()
+    let book = notebook()
+    let ok = start(mut sys, d, bot("a", .Fail, "", book))
+    let sent = [tell_msg(d, "a", book, n).is_ok() for n in 1..3u64]
+    drained(mut sys)
+    ok && sent.all({ s => s }) && seen(book) == [5002] && refusal(tell_msg(d, "a", book, 3)) == .Some(.Stopped)
+}
+
+priv fn ask_of_stopped_agent_gives_body_back(mut sys: actors4blood.System) -> bool
+    needs { std.tasks.Tasks, actors4blood.EventSink } {
+    let d = Directory.new<Msg>()
+    let book = notebook()
+    let ok = start(mut sys, d, bot("a", .Quit, "", book))
+    let sent = tell_msg(d, "a", book, 1).is_ok()
+    drained(mut sys)
+    let asked = Agent.ask<Msg>(d, "test", "a", Msg { tap: book, n: 9 }, 10)
+    ok && sent && (asked is .Err(.Refused { body: Msg { tap: book, n: 9 }, reason: .Stopped }))
+}
+
+priv fn failing_turn_abandons_the_ask(mut sys: actors4blood.System) -> bool
+    needs { std.tasks.Tasks, actors4blood.EventSink } {
+    let d = Directory.new<Msg>()
+    let ok = start(mut sys, d, bot("a", .Fail, "", notebook()))
+    ok && (Agent.ask<Msg>(d, "test", "a", Msg { tap: 0, n: 1 }, 5000) is .Err(.Unanswered { error: .Abandoned }))
+}
+
+priv fn two_directories_differ(mut sys: actors4blood.System) -> bool needs { actors4blood.EventSink } {
+    let one = Directory.new<Msg>()
+    let other = Directory.new<Msg>()
+    start(mut sys, one, bot("a", .Sum, "", 0)) && Directory.lookup<Msg>(other, "a") is .None
+        && Directory.lookup<Msg>(one, "b") is .None
+}
+
+priv fn directory_without_table_refuses(mut sys: actors4blood.System) -> bool needs { actors4blood.EventSink } {
+    let d: Directory<Msg> = Directory { tap: 0, last: .None }
+    (try Agent.spawn<Bot, Msg>(mut sys, d, bot("a", .Sum, "", 0))).err() == .Some(.Spawn { error: .TooManyActors })
+        && Directory.lookup<Msg>(d, "a") is .None
+}
+
+test "a directory that has no table refuses the agent and stops it" {
+    provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } {
+        assert on_system(0, directory_without_table_refuses)
+    }
+}
+
+test "a step that fails stops the agent, and the messages that stay go to lost" {
+    provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } {
+        assert on_system(0, failing_step_loses_the_rest)
+    }
+}
+
+test "ask to a stopped agent returns the body and the reason" {
+    provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } {
+        assert on_system(0, ask_of_stopped_agent_gives_body_back)
+    }
+}
+
+test "an ask that a failing turn does not answer ends with Abandoned" {
+    provide { std.tasks.PoolTasks, actors4blood.EventSink.Discard } {
+        assert on_system(0, failing_turn_abandons_the_ask)
+    }
+}
+
+test "a directory knows only the agents that started with it" {
+    provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } {
+        assert on_system(1, two_directories_differ)
+    }
+}
+
+priv fn filled(d: Directory<Msg>, to: str) -> bool {
+    [tell_msg(d, to, 0, n).is_ok() for n in 0..actors4blood.DEFAULT_MAILBOX_CAPACITY].all({ s => s })
+}
+
+priv fn undelivered_from_full(mut sys: actors4blood.System) -> bool needs { actors4blood.EventSink } {
+    let d = Directory.new<Msg>()
+    let book = notebook()
+    let ok = start(mut sys, d, bot("a", .Relay, "b", book)) && start(mut sys, d, bot("b", .Mute, "", notebook()))
+    let sent = filled(d, "b") && tell_msg(d, "a", book, 3).is_ok()
+    drained(mut sys)
+    let again = tell_msg(d, "a", book, 9).is_ok()
+    drained(mut sys)
+    ok && sent && again && seen(book) == [3, 1004, 9]
+}
+
+priv fn on_two_workers(check: (mut actors4blood.System) -> bool) -> bool
+    needs { std.tasks.Tasks, actors4blood.EventSink } {
+    match try actors4blood.System.run(actors4blood.SystemConfig.standard(2, 1), roster, check) {
+        .Ok((passed, _)) => passed,
+        .Err(_) => false,
+    }
+}
+
+test "two agents exchange a message, and the reply reaches the sender" {
+    provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } {
+        assert on_system(2, two_agents_exchange)
+    }
+}
+
+test "a message to a full mailbox comes back as Undelivered before the next message" {
+    provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } {
+        assert on_two_workers(undelivered_from_full)
+    }
+}

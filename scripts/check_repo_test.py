@@ -295,16 +295,16 @@ class ContractsTest(unittest.TestCase):
         self.assertTrue(k.check_tests(contract_texts(tests='test "contract AAA-1: a" { }\ntest "contract AAA-1: b" { }\n')))
 
     def test_a_pending_v02_test_must_call_the_stub_of_its_rule(self):
-        k.PACKAGES = ["packages/actors4blood-agents"]
-        doc = "## 11. Package `packages/actors4blood-agents`\n\n- **AGT-5** rule\n"
-        spawn_only = (
-            "priv fn spawn_is_pending() -> bool { Agent.spawn() }\n"
-            'test "contract AGT-5: rule [pending]" { assert spawn_is_pending() }\n'
+        k.PACKAGES = ["packages/actors4blood-streams"]
+        doc = "## 7. Package `packages/actors4blood-streams`\n\n- **STR-8** rule\n"
+        other = (
+            "priv fn run_is_pending() -> bool { Stream.run() }\n"
+            'test "contract STR-8: rule [pending]" { assert run_is_pending() }\n'
         )
-        tell = spawn_only.replace("assert spawn_is_pending()", "assert Agent.tell()")
-        path = "packages/actors4blood-agents/src/agents_contract_tests.blood"
-        self.assertTrue(k.check_tests({"docs/contracts.md": doc, path: spawn_only}))
-        self.assertEqual(k.check_tests({"docs/contracts.md": doc, path: tell}), [])
+        wait = other.replace("assert run_is_pending()", "assert Running.wait()")
+        path = "packages/actors4blood-streams/src/streams_contract_tests.blood"
+        self.assertTrue(k.check_tests({"docs/contracts.md": doc, path: other}))
+        self.assertEqual(k.check_tests({"docs/contracts.md": doc, path: wait}), [])
 
     def test_testkit_contract_tests_must_call_the_testkit_api(self):
         k.PACKAGES = ["packages/actors4blood-testkit"]
@@ -319,6 +319,27 @@ class ContractsTest(unittest.TestCase):
             "    Probe.spawn(mut sys)\n    Probe.expect(mut p, 1)\n    Probe.close(move p)\n"
             "    run_until_idle(mut sys)\n    EventLog.take()\n}\n")
         self.assertEqual(k.check_tests(texts), [])
+
+    def test_agt8_must_cover_stopped_and_full_delivery(self):
+        pending = {
+            "packages/actors4blood-agents/src/agents_contract_tests.blood":
+                'test "contract AGT-8: rule [pending]" { }\n',
+        }
+        self.assertEqual(k.check_agent_undelivered(pending), [])
+        unknown_only = {
+            "packages/actors4blood-agents/src/agents_contract_tests.blood":
+                'test "contract AGT-8: rule" { assert undelivered_comes_first() }\n',
+        }
+        self.assertEqual(len(k.check_agent_undelivered(unknown_only)), 2)
+        covered = {
+            "packages/actors4blood-agents/src/agents_contract_tests.blood":
+                "priv fn undelivered_from_stopped() -> bool { true }\n"
+                'test "contract AGT-8: rule" { assert undelivered_from_stopped() }\n',
+            "packages/actors4blood-agents/src/agents_tests.blood":
+                "priv fn undelivered_from_full() -> bool { true }\n"
+                'test "full" { assert undelivered_from_full() }\n',
+        }
+        self.assertEqual(k.check_agent_undelivered(covered), [])
 
     def test_a_real_contract_test_refuses_the_stub_marker(self):
         leftover = contract_texts()
