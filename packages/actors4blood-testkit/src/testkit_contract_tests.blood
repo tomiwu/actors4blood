@@ -1,39 +1,76 @@
 namespace actors4blood_testkit
 
-priv fn no_actors(mut r: actors4blood.Roster) -> () { }
+priv fn probes(mut r: actors4blood.Roster) -> () { Probe.enlist<u64>(mut r) }
 
-priv fn on_system(check: (mut actors4blood.System) -> bool) -> bool needs { std.tasks.Tasks, actors4blood.EventSink } {
-    match try actors4blood.System.run(actors4blood.SystemConfig.standard(1, 1), no_actors, check) {
+priv fn on_probe(check: (mut actors4blood.System, mut Probe<u64>) -> bool) -> bool
+    needs { std.tasks.Tasks, actors4blood.EventSink } {
+    match try actors4blood.System.run(actors4blood.SystemConfig.standard(1, 1), probes, { mut sys =>
+        match Probe.spawn<u64>(mut sys) {
+            .Ok(p) => {
+                let passed = check(mut sys, mut p)
+                let _ = Probe.close(move p)
+                passed
+            },
+            .Err(_) => false,
+        }
+    }) {
         .Ok((passed, _)) => passed,
         .Err(_) => false,
     }
 }
 
-priv fn close_probe(move p: Probe<u64>) -> () { let _ = Probe.close(move p) }
-
-priv fn spawn_is_pending(mut sys: actors4blood.System) -> bool needs { actors4blood.EventSink } {
-    match Probe.spawn<u64>(mut sys) {
-        .Err(e) => e == TestkitError.NotImplemented,
-        .Ok(p) => { let _ = Probe.target(p); close_probe(move p); false },
+priv fn unread_after_close() -> Result<Vec<u64>, TestkitError> needs { std.tasks.Tasks, actors4blood.EventSink } {
+    match try actors4blood.System.run(actors4blood.SystemConfig.standard(1, 1), probes, { mut sys =>
+        match Probe.spawn<u64>(mut sys) {
+            .Ok(p) => {
+                let _ = send_all(p, [1, 2, 3])
+                let _ = run_until_idle(mut sys)
+                let _ = expected(mut p, 1)
+                Probe.close(move p)
+            },
+            .Err(e) => Result.Err(e),
+        }
+    }) {
+        .Ok((unread, _)) => unread,
+        .Err(_) => Result.Err(TestkitError.SpawnFailed),
     }
 }
 
-priv fn expect_is_pending(mut sys: actors4blood.System) -> bool needs { std.tasks.Tasks, actors4blood.EventSink } {
-    match Probe.spawn<u64>(mut sys) {
-        .Err(e) => e == TestkitError.NotImplemented,
-        .Ok(p) => {
-            let pending = Probe.expect<u64>(mut p, 10) is .Err(.NotImplemented)
-            close_probe(move p)
-            pending
-        },
-    }
+priv fn send_all(p: Probe<u64>, values: Vec<u64>) -> bool {
+    values.all({ v => actors4blood.Ref.try_tell(Probe.target(p), v).is_ok() })
 }
 
-priv fn close_is_pending(mut sys: actors4blood.System) -> bool needs { actors4blood.EventSink } {
-    match Probe.spawn<u64>(mut sys) {
-        .Err(e) => e == TestkitError.NotImplemented,
-        .Ok(p) => Probe.close(move p) is .Err(.NotImplemented),
-    }
+priv fn expected(mut p: Probe<u64>, count: u64) -> Vec<u64> needs { std.tasks.Tasks } {
+    [Probe.expect(mut p, 10).ok() ?? 0 for _ in 0..count]
+}
+
+priv fn spawns_and_targets(mut sys: actors4blood.System, mut p: Probe<u64>) -> bool {
+    send_all(p, [1]) && actors4blood.Ref.id(Probe.target(p)).value == 1
+}
+
+priv fn reads_in_order(mut sys: actors4blood.System, mut p: Probe<u64>) -> bool needs { std.tasks.Tasks } {
+    send_all(p, [1, 2, 3]) && run_until_idle(mut sys) is .Ok(_) && expected(mut p, 3) == [1, 2, 3]
+}
+
+priv fn times_out(mut sys: actors4blood.System, mut p: Probe<u64>) -> bool needs { std.tasks.Tasks } {
+    Probe.expect(mut p, 10) is .Err(.Timeout)
+}
+
+priv fn closes_with_unread(mut sys: actors4blood.System, mut p: Probe<u64>) -> bool needs { std.tasks.Tasks } {
+    send_all(p, [1, 2, 3]) && run_until_idle(mut sys) is .Ok(_) && expected(mut p, 1) == [1]
+}
+
+priv fn idle_reports(mut sys: actors4blood.System, mut p: Probe<u64>) -> bool needs { std.tasks.Tasks } {
+    send_all(p, [1, 2, 3]) &&
+        run_until_idle(mut sys) == .Ok(IdleReport { handled: 3 }) &&
+        run_until_idle(mut sys) == .Ok(IdleReport { handled: 0 })
+}
+
+priv fn silent_then_unexpected(mut sys: actors4blood.System, mut p: Probe<u64>) -> bool needs { std.tasks.Tasks } {
+    Probe.expect_silence(mut p, 10) is .Ok(_) &&
+        send_all(p, [7, 8]) && run_until_idle(mut sys) is .Ok(_) &&
+        Probe.expect_silence(mut p, 10) is .Err(.Unexpected) &&
+        expected(mut p, 2) == [7, 8]
 }
 
 priv fn on_init() -> Result<u64, actors4blood.ActorError> { .Ok(0) }
@@ -72,24 +109,35 @@ priv fn logged_events() -> Vec<actors4blood.Event> {
     ]
 }
 
-test "contract TKT-1: a probe spawns on a system and reports its ref [pending]" {
-    provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } { assert on_system { mut sys => spawn_is_pending(mut sys) } }
+
+test "contract TKT-1: a probe spawns on a system and reports its ref" {
+    provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } { assert on_probe(spawns_and_targets) }
 }
 
-test "contract TKT-2: expect returns the next message in arrival order [pending]" {
-    provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } { assert on_system { mut sys => expect_is_pending(mut sys) } }
+test "contract TKT-2: expect returns the next message in arrival order" {
+    provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } { assert on_probe(reads_in_order) }
 }
 
-test "contract TKT-3: expect fails with Timeout when no message arrives in time [pending]" {
-    provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } { assert on_system { mut sys => expect_is_pending(mut sys) } }
+test "contract TKT-3: expect fails with Timeout when no message arrives in time" {
+    provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } { assert on_probe(times_out) }
 }
 
-test "contract TKT-4: close returns the unread messages and loses none [pending]" {
-    provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } { assert on_system { mut sys => close_is_pending(mut sys) } }
+test "contract TKT-4: close returns the unread messages and loses none" {
+    provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } {
+        assert on_probe(closes_with_unread)
+        assert unread_after_close() == .Ok([2, 3])
+    }
 }
 
-test "contract TKT-5: run_until_idle returns when no mailbox holds a message and no handler runs [pending]" {
-    provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } { assert on_system { mut sys => run_until_idle(mut sys) is .Err(.NotImplemented) } }
+test "contract TKT-5: run_until_idle returns when no mailbox holds a message and no handler runs" {
+    provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } {
+        assert on_probe(idle_reports)
+        assert on_probe(idle_reports)
+    }
+}
+
+test "contract TKT-7: expect_silence fails with Unexpected when a message arrives and keeps the message" {
+    provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } { assert on_probe(silent_then_unexpected) }
 }
 
 test "contract TKT-6: the memory event log records the events in sequence order and take empties it" {

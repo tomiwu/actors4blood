@@ -654,3 +654,34 @@ test "contract COD-3: encode borrows the message and decode returns an owned val
     assert msg == wire()
     assert owned_wire(bytes) == .Ok(wire())
 }
+
+test "contract SYS-5: spawn_with keeps the state of the caller and does not run init" {
+    provide { std.tasks.Tasks.Deterministic, EventSink.Discard } {
+        let (spawned, _) = System.run(SystemConfig.standard(1, 1), cast) { mut sys => (try System.spawn_with(mut sys, broken(), 5)).is_ok() }?
+        assert spawned
+        let (refused, _) = System.run(SystemConfig.standard(1, 1), cast) { mut sys => (try System.spawn_with(mut sys, empty(), 5)).err() }?
+        assert refused == .Some(.InvalidConfig { fault: .ZeroCapacity })
+    }
+}
+
+priv fn counted_ready(mut sys: System) -> (Option<u64>, Option<u64>) needs { EventSink } {
+    match try System.spawn(mut sys, spec()) {
+        .Ok(r) => {
+            let _ = Ref.try_tell(r, 1)
+            let _ = Ref.try_tell(r, 2)
+            (System.run_ready(mut sys), System.run_ready(mut sys))
+        },
+        .Err(_) => (Option.None<u64>, Option.None<u64>),
+    }
+}
+
+test "contract SYS-6: run_ready handles the queued messages with inline tasks and gives None with real workers" {
+    provide { std.tasks.Tasks.Deterministic, EventSink.Discard } {
+        let (counts, _) = System.run(SystemConfig.standard(1, 1), cast) { mut sys => counted_ready(mut sys) }?
+        assert counts == (.Some(2), .Some(0))
+    }
+    provide { std.tasks.PoolTasks, EventSink.Discard } {
+        let (ready, _) = System.run(SystemConfig.standard(1, 1), cast) { mut sys => System.run_ready(mut sys) }?
+        assert ready == .None
+    }
+}

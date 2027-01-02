@@ -4,5 +4,8 @@ namespace actors4blood_testkit
 pub struct IdleReport { handled: u64 }
 
 pub fn run_until_idle(mut sys: actors4blood.System) -> Result<IdleReport, TestkitError> needs { std.tasks.Tasks } {
-    .Err(.NotImplemented)
+    match actors4blood.System.run_ready(mut sys) {
+        .Some(handled) => .Ok(IdleReport { handled }),
+        .None => .Err(.NotDeterministic),
+    }
 }

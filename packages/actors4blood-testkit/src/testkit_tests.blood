@@ -3,3 +3,43 @@ namespace actors4blood_testkit
 test "testkit reports the core release" {
     assert version() == "0.1.0"
 }
+
+priv fn doubler_roster(mut r: actors4blood.Roster) -> () {
+    Probe.enlist<u64>(mut r)
+    r.add("doubler", { a => a.run(doubler()) })
+}
+
+priv fn double(move target: actors4blood.Ref<u64>, move n: u64) -> Result<actors4blood.Next<actors4blood.Ref<u64>>, actors4blood.ActorError> {
+    let _ = actors4blood.Ref.try_tell(target, n * 2)
+    .Ok(.Continue { state: target })
+}
+
+priv fn no_target() -> Result<actors4blood.Ref<u64>, actors4blood.ActorError> { .Err(actors4blood.ActorError { reason: "no target" }) }
+
+priv fn doubler() -> actors4blood.ActorSpec<actors4blood.Ref<u64>, u64> {
+    actors4blood.ActorSpec.new("doubler", no_target, double, { move _n => () })
+}
+
+priv fn feed_doubler(mut sys: actors4blood.System, target: actors4blood.Ref<u64>) -> bool needs { actors4blood.EventSink } {
+    match try actors4blood.System.spawn_with(mut sys, doubler(), target) {
+        .Ok(r) => [4u64, 5].all({ n => actors4blood.Ref.try_tell(r, n).is_ok() }),
+        .Err(_) => false,
+    }
+}
+
+priv fn doubled(mut sys: actors4blood.System) -> Result<Vec<u64>, TestkitError> needs { std.tasks.Tasks, actors4blood.EventSink } {
+    let p = Probe.spawn<u64>(mut sys)?
+    let sent = feed_doubler(mut sys, Probe.target(p))
+    let idle = run_until_idle(mut sys)
+    let first = Probe.expect(mut p, 10)
+    let second = Probe.expect(mut p, 10)
+    let unread = Probe.close(move p)?
+    if sent && idle is .Ok(_) && unread == [] { .Ok([first?, second?]) } else { .Err(.Unexpected) }
+}
+
+test "a probe receives the messages that a core actor sends in the same run" {
+    provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } {
+        let (answer, _) = actors4blood.System.run(actors4blood.SystemConfig.standard(1, 1), doubler_roster, { mut sys => doubled(mut sys) })?
+        assert answer == .Ok([8, 10])
+    }
+}
