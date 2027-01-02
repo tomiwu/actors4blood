@@ -18,7 +18,7 @@ Status: in development. There is no release yet. See [docs/PRD.md](docs/PRD.md) 
 
 ## Checks
 
-`bash scripts/precommit.sh` runs the same checks as CI, in the same order: `check`, `lint`, `test`, `build`, `crap`, `bench`, `consumers` and `model`. Branch protection on main requires each of them (`scripts/protect-main.sh`).
+`bash scripts/precommit.sh` runs the same checks as CI, in the same order: `check`, `lint`, `test`, `build`, `crap`, `bench`, `consumers` and `model`. In CI, the job `gate` succeeds only when every CI job succeeds. Branch protection on main requires only `gate` (`scripts/protect-main.sh`).
 
 ## License
 

@@ -10,49 +10,20 @@ permissions:
   contents: read
 
 jobs:
-  check:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v7
-      - uses: ./.github/actions/setup-blood
-      - name: Install Clang and lld
-        run: sudo apt-get update && sudo apt-get install -y clang lld
-      - name: Require a supported Clang
-        run: bash scripts/require-clang.sh
-      - name: Check every workspace member
-        run: blood check
+  ci:
+    uses: tomiwu/actions/.github/workflows/blood-ci.yml@v1
+    with:
+      extra-setup-command: "sudo apt-get update && sudo apt-get install -y clang lld && bash scripts/require-clang.sh"
+      check-command: blood check
+      lint-command: "blood lint && python3 scripts/check_repo.py"
+      test-command: "blood test && python3 scripts/check_repo_test.py && python3 scripts/bench_compare_test.py && python3 scripts/bench_sh_test.py"
+      build-command: scripts/build-examples.sh
+      run-crap: false
 
-  lint:
+  test-loop:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
-      - uses: ./.github/actions/setup-blood
-      - name: Install Clang and lld
-        run: sudo apt-get update && sudo apt-get install -y clang lld
-      - name: Require a supported Clang
-        run: bash scripts/require-clang.sh
-      - name: Lint every workspace member
-        run: blood lint
-      - name: Check the repository
-        run: python3 scripts/check_repo.py
-
-  test:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v7
-      - uses: ./.github/actions/setup-blood
-      - name: Install Clang and lld
-        run: sudo apt-get update && sudo apt-get install -y clang lld
-      - name: Require a supported Clang
-        run: bash scripts/require-clang.sh
-      - name: Test every workspace member
-        run: blood test
-      - name: Test the repository checks
-        run: python3 scripts/check_repo_test.py
-      - name: Test the benchmark comparison
-        run: python3 scripts/bench_compare_test.py
-      - name: Test that a failed benchmark step prints its error
-        run: python3 scripts/bench_sh_test.py
       - uses: actions/setup-node@v7
         with:
           node-version: 22
@@ -62,18 +33,6 @@ jobs:
         run: npm --prefix .sandcastle run test:loop
       - name: Test that the loop log filter removes a fake token
         run: .sandcastle/node_modules/.bin/tsx scripts/secret-log-test.mts
-
-  build:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v7
-      - uses: ./.github/actions/setup-blood
-      - name: Install Clang and lld
-        run: sudo apt-get update && sudo apt-get install -y clang lld
-      - name: Require a supported Clang
-        run: bash scripts/require-clang.sh
-      - name: Build each example in release mode and run it
-        run: scripts/build-examples.sh
 
   crap:
     timeout-minutes: 30
@@ -129,3 +88,14 @@ jobs:
           echo "$RUNNER_TEMP/model-tools/bin" >> "$GITHUB_PATH"
       - name: Run TLC on every spec and on every seeded bug
         run: bash scripts/model.sh
+
+  gate:
+    needs: [ci, test-loop, crap, bench, consumers, model]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Fail unless every needed job succeeded
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: '[[ "$RESULTS" =~ ^success( success)*$ ]]'
