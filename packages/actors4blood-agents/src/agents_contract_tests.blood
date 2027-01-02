@@ -1,0 +1,144 @@
+namespace actors4blood_agents
+
+priv fn roster(mut r: actors4blood.Roster) -> () { Agent.enlist<u64, u64>(mut r, "agent") }
+
+priv fn on_system(check: (mut actors4blood.System) -> bool) -> bool needs { std.tasks.Tasks, actors4blood.EventSink } {
+    match try actors4blood.System.run(actors4blood.SystemConfig.standard(1, 1), roster, check) {
+        .Ok((passed, _)) => passed,
+        .Err(_) => false,
+    }
+}
+
+priv fn start() -> Result<u64, actors4blood.ActorError> { .Ok(0) }
+
+priv fn think(move n: u64, move _input: Input<u64>) -> Result<Outcome<u64, u64>, actors4blood.ActorError> {
+    .Ok(Outcome { state: n, send: [], answer: .None, next: .Continue })
+}
+
+priv fn lose(move _n: u64) -> () { }
+
+priv fn spec(move name: str, max_turns: u64) -> AgentSpec<u64, u64> {
+    AgentSpec { name, role: "agent", budget: Budget { max_turns }, init: start, step: think, lost: lose }
+}
+
+priv fn spawn_fault(mut sys: actors4blood.System, move s: AgentSpec<u64, u64>) -> Option<AgentError>
+    needs { actors4blood.EventSink } {
+    match try Agent.spawn<u64, u64>(mut sys, Directory.new<u64>(), move s) {
+        .Ok(_) => .None,
+        .Err(e) => .Some(e),
+    }
+}
+
+priv fn spawn_is_pending(mut sys: actors4blood.System) -> bool needs { actors4blood.EventSink } {
+    spawn_fault(mut sys, spec("a", 10)) == .Some(.NotImplemented)
+}
+
+priv fn zero_budget_is_pending(mut sys: actors4blood.System) -> bool needs { actors4blood.EventSink } {
+    spawn_fault(mut sys, spec("a", 0)) == .Some(.NotImplemented)
+}
+
+priv fn unknown_agent(d: Directory<u64>) -> bool {
+    match Agent.tell<u64>(d, "a", "b", 5) {
+        .Err(.Unknown { body }) => body == 5,
+        _ => false,
+    }
+}
+
+priv fn unknown_ask(d: Directory<u64>) -> bool needs { std.tasks.Tasks } {
+    match Agent.ask<u64>(d, "a", "b", 6, 10) {
+        .Err(.Unknown { body }) => body == 6,
+        _ => false,
+    }
+}
+
+priv fn tell_is_pending(mut sys: actors4blood.System) -> bool needs { actors4blood.EventSink } {
+    spawn_is_pending(mut sys) && unknown_agent(Directory.new<u64>())
+}
+
+priv fn ask_is_pending(mut sys: actors4blood.System) -> bool
+    needs { std.tasks.Tasks, actors4blood.EventSink } {
+    spawn_is_pending(mut sys) && unknown_ask(Directory.new<u64>())
+}
+
+priv fn lookup_is_pending(mut sys: actors4blood.System) -> bool needs { actors4blood.EventSink } {
+    spawn_is_pending(mut sys) && Directory.lookup<u64>(Directory.new<u64>(), "a") is .None
+}
+
+test "contract AGT-1: the standard budget is 1000 turns, and a new directory has no agent" {
+    assert Budget.standard() == Budget { max_turns: 1000 }
+    assert DEFAULT_MAX_TURNS == 1000
+    assert Directory.lookup<u64>(Directory.new<u64>(), "a") is .None
+}
+
+test "contract AGT-2: spawn refuses a name that the directory already has and starts no actor [pending]" {
+    provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } {
+        assert on_system(spawn_is_pending)
+    }
+}
+
+test "contract AGT-3: spawn refuses a budget of 0 turns, and wraps a refusal of the system in Spawn [pending]" {
+    provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } {
+        assert on_system(zero_budget_is_pending)
+    }
+}
+
+test "contract AGT-4: tell and ask to a name that no agent has return the body in Unknown" {
+    provide { std.tasks.Tasks.Deterministic } {
+        assert unknown_agent(Directory.new<u64>())
+        assert unknown_ask(Directory.new<u64>())
+    }
+}
+
+test "contract AGT-5: tell never waits, and a full or stopped agent returns the body with the reason [pending]" {
+    provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } {
+        assert on_system(tell_is_pending)
+    }
+}
+
+test "contract AGT-6: an agent does one turn for each message, in mailbox order, and keeps the state of the outcome [pending]" {
+    provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } {
+        assert on_system(tell_is_pending)
+    }
+}
+
+test "contract AGT-7: the messages of an outcome go to their agents after the turn, in order, without waiting [pending]" {
+    provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } {
+        assert on_system(tell_is_pending)
+    }
+}
+
+test "contract AGT-8: a message that an agent cannot deliver comes back as Undelivered before the next message [pending]" {
+    provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } {
+        assert on_system(tell_is_pending)
+    }
+}
+
+test "contract AGT-9: ask gives the answer of the turn, and the asker gets Abandoned when the turn gives none [pending]" {
+    provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } {
+        assert on_system(ask_is_pending)
+    }
+}
+
+test "contract AGT-10: every Reply of an ask ends once, also when the agent stops, and lost gets each message that stays [pending]" {
+    provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } {
+        assert on_system(ask_is_pending)
+    }
+}
+
+test "contract AGT-11: an agent that used max_turns turns fails its next turn with a declared error [pending]" {
+    provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } {
+        assert on_system(spawn_is_pending)
+    }
+}
+
+test "contract AGT-12: a turn with Stop stops the agent with StopReason.Requested [pending]" {
+    provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } {
+        assert on_system(tell_is_pending)
+    }
+}
+
+test "contract AGT-13: lookup gives the ref of an agent, and Ref.id ties the events of the core to the agent [pending]" {
+    provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } {
+        assert on_system(lookup_is_pending)
+    }
+}

@@ -123,9 +123,27 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(len(c.check_test_wiring({"a_test.py"}, "", "run: python3 scripts/a_test.py")), 1)
 
 
+class PackageListsTest(unittest.TestCase):
+    texts = {
+        "packages/actors4blood/package.blood": "", "packages/actors4blood-streams/package.blood": "",
+        "workspace.blood": 'Workspace { members: ["packages/actors4blood", "packages/actors4blood-streams"] }',
+        "scripts/crap.sh": "MEMBERS=(packages/actors4blood packages/actors4blood-streams bench)\n",
+    }
+
+    def test_a_package_in_every_list_passes(self):
+        original, c.check_contracts.PACKAGES = c.check_contracts.PACKAGES, ["packages/actors4blood", "packages/actors4blood-streams"]
+        try:
+            self.assertEqual(c.check_package_lists(self.texts), [])
+            self.assertEqual(len(c.check_package_lists({**self.texts, "scripts/crap.sh": "MEMBERS=(packages/actors4blood)\n"})), 1)
+            self.assertEqual(len(c.check_package_lists({**self.texts, "workspace.blood": 'Workspace { members: ["packages/actors4blood"] }'})), 1)
+            self.assertEqual(len(c.check_package_lists({**self.texts, "packages/actors4blood-x/package.blood": ""})), 3)
+        finally:
+            c.check_contracts.PACKAGES = original
+
+
 class SpecsTest(unittest.TestCase):
-    texts = {"specs/" + f: "" for f in ["Mailbox.tla", "Mailbox.cfg", "AskReply.tla", "AskReply.cfg", "Supervision.tla", "Supervision.a.cfg"]}
-    texts["specs/mutations.txt"] = "# c\n" + "".join(f"{m} :: {m}.cfg :: s/a/b/ :: x\n" for m in ["Mailbox", "AskReply"]) \
+    texts = {"specs/" + f: "" for f in ["Mailbox.tla", "Mailbox.cfg", "AskReply.tla", "AskReply.cfg", "Supervision.tla", "Supervision.a.cfg", "Stream.tla", "Stream.cfg"]}
+    texts["specs/mutations.txt"] = "# c\n" + "".join(f"{m} :: {m}.cfg :: s/a/b/ :: x\n" for m in ["Mailbox", "AskReply", "Stream"]) \
         + "Supervision :: Supervision.a.cfg :: s/a/b/ :: x\n"
 
     def test_complete_specs_pass(self):
@@ -242,6 +260,18 @@ class ContractsTest(unittest.TestCase):
         self.assertTrue(k.check_tests(contract_texts(tests='test "contract AAA-1: a" { }\ntest "contract AAA-2: b" { }\n')))
         self.assertTrue(k.check_tests(contract_texts(tests='test "contract AAA-1: a" { }\ntest "other" { }\n')))
         self.assertTrue(k.check_tests(contract_texts(tests='test "contract AAA-1: a" { }\ntest "contract AAA-1: b" { }\n')))
+
+    def test_a_pending_v02_test_must_call_the_stub_of_its_rule(self):
+        k.PACKAGES = ["packages/actors4blood-agents"]
+        doc = "## 11. Package `packages/actors4blood-agents`\n\n- **AGT-5** rule\n"
+        spawn_only = (
+            "priv fn spawn_is_pending() -> bool { Agent.spawn() }\n"
+            'test "contract AGT-5: rule [pending]" { assert spawn_is_pending() }\n'
+        )
+        tell = spawn_only.replace("assert spawn_is_pending()", "assert Agent.tell()")
+        path = "packages/actors4blood-agents/src/agents_contract_tests.blood"
+        self.assertTrue(k.check_tests({"docs/contracts.md": doc, path: spawn_only}))
+        self.assertEqual(k.check_tests({"docs/contracts.md": doc, path: tell}), [])
 
     def test_testkit_contract_tests_must_call_the_testkit_api(self):
         k.PACKAGES = ["packages/actors4blood-testkit"]

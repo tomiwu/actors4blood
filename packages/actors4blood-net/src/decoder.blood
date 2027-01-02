@@ -1,0 +1,17 @@
+namespace actors4blood_net
+
+pub struct FrameDecoder { priv framing: Framing, priv pending: std.bytes.Bytes }
+
+pub struct Decoded<M> { messages: Vec<M>, error: Option<NetError> }
+
+pub fn FrameDecoder.new(framing: Framing) -> FrameDecoder {
+    FrameDecoder { framing, pending: std.bytes.Bytes.new() }
+}
+
+pub fn FrameDecoder.feed<M, C: actors4blood.Codec<M>>(mut d: FrameDecoder, codec: C, bytes: [u8]) -> Decoded<M> {
+    Decoded { messages: Vec.new(), error: .Some(.NotImplemented) }
+}
+
+pub fn Framing.encode<M, C: actors4blood.Codec<M>>(f: Framing, codec: C, msg: M) -> Result<std.bytes.Bytes, NetError> {
+    .Err(.NotImplemented)
+}

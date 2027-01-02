@@ -1,6 +1,6 @@
 # Package contracts
 
-Status: v0.1 contracts, issue #17. The Blood stubs in `packages/*/src` compile against these signatures. Each implementation issue (#3 to #11) makes the contract tests of its module pass.
+Status: v0.1 contracts (issue #17) and v0.2 contracts (issue #35). The Blood stubs in `packages/*/src` compile against these signatures. Each implementation issue makes the contract tests of its module pass.
 
 ## 1. How to read this document
 
@@ -598,13 +598,13 @@ pub fn main() fails { std.sys.IoError }
 
 ## 6. Later packages (v0.2 to v0.4)
 
-Each package depends on `actors4blood` and uses only its public items. The core package does not depend on them. A change of the core API that one of them needs goes through an ADR.
+Each package depends on `actors4blood` and uses only its public items. The core package does not depend on them. A change of the core API that one of them needs goes through an ADR. The contracts of the v0.2 packages are in sections 9 to 11. The packages of v0.3 and v0.4 get their contracts before their code (PRD decision of 2027-01-01).
 
 | Package | Version | Purpose | Boundary with the core |
 |---|---|---|---|
-| `actors4blood-streams` | v0.2 | Source, Flow and Sink with bounded buffers and cancellation. | Uses actors, `Ref.try_tell` for back-pressure and the move rule. The core has no stream type. |
-| `actors4blood-net` | v0.2 | TCP and UDP adapters. | Turns bytes into messages with `Codec<M>`. Runs blocking I/O on the blocking context. The core has no socket. |
-| `actors4blood-agents` | v0.2 | Agents that run and talk to each other. | Built from actors, ask and events. The core has no agent concept. |
+| `actors4blood-streams` | v0.2 | Source, Flow and Sink with bounded buffers and cancellation (section 9). | Uses actors, `Ref.try_tell` for back-pressure and the move rule. The core has no stream type. |
+| `actors4blood-net` | v0.2 | TCP and UDP adapters (section 10). | Turns bytes into messages with `Codec<M>`. Runs blocking I/O in pump tasks. The core has no socket. |
+| `actors4blood-agents` | v0.2 | Agents that run and talk to each other (section 11). | Built from actors, ask and events. The core has no agent concept. |
 | `actors4blood-persistence` | v0.3 | Event sourcing with a hash-chained journal, optional HMAC, restore after a failure and an audit log. | Uses `EventSink` and `Codec<M>`. Defines a backend plugin interface. |
 | `actors4blood-persistence-sqlite` | v0.3 | A SQLite backend for the journal. | Implements the backend interface of `actors4blood-persistence`. |
 | `actors4blood-telemetry` | v0.4 | Telemetry events, OpenTelemetry and OTLP export. | Is an `EventSink` layer. The core has no telemetry code. |
@@ -613,10 +613,11 @@ A protobuf codec (`pkg/proto`, `bproto`) is a later `impl Codec<M>` in its own p
 
 ## 7. Contract tests and CI
 
-- Each package has a file `src/*_contract_tests.blood`: `core_contract_tests.blood`, `testkit_contract_tests.blood` and `bench_contract_tests.blood`. Each test is named `contract <ID>: <rule>`.
+- Each package has a file `src/*_contract_tests.blood`: `core_contract_tests.blood`, `testkit_contract_tests.blood`, `streams_contract_tests.blood`, `net_contract_tests.blood`, `agents_contract_tests.blood` and `bench_contract_tests.blood`. Each test is named `contract <ID>: <rule>`.
 - The tests run now in the CI job `test` with `blood test`, and in `bash scripts/precommit.sh`. No step skips them.
 - A test whose name ends with `[pending]` checks that the stub still returns `NotImplemented`. When a rule has no stub, the test checks that the behavior is still missing. It passes today, and it fails when the implementation is there. The implementation issue of the module then replaces the body with the real check of the rule and removes `[pending]` from the name.
 - A pending test of the testkit calls the testkit API of its rule. The test makes the call in the `body` of `System.run`.
+- A pending test of a v0.2 package calls the stub of its rule. A test of `actors4blood-net` provides the in-memory network `std.sim.SimNet` and never a real socket.
 - A test without `[pending]` checks the real behavior now.
 - `scripts/check_contracts.py` runs in the CI job `lint` (through `scripts/check_repo.py`). It fails when a rule of this document has no test, when a test names no rule, when a `pub` item and this document differ, or when the public signatures changed without a new ADR.
 
@@ -631,7 +632,365 @@ A protobuf codec (`pkg/proto`, `bproto`) is a later `impl Codec<M>` in its own p
 | `codec` | #9 |
 | testkit | #10 |
 | `bench` | #11 |
+| streams, net, agents | the v0.2 implementation issues of the epics #12, #13 and #14 |
 
 ## 8. Changes after this issue
 
 A change to a public signature, or to a public struct or enum, needs an ADR in `docs/adr/` with the next number. The ADR has a line `Signature set: <sha256>`. Run `python3 scripts/check_contracts.py --print` to get the value. Then change this document and the source together. `scripts/check_contracts.py` fails when the newest ADR does not have the hash of the current signatures.
+
+## 9. Package `packages/actors4blood-streams`
+
+Streams. Namespace `actors4blood_streams`. Version 0.2.0. It depends on the core package and on `std` only. Tests provide `std.tasks.Tasks.Deterministic` and `EventSink.Discard`. The TLA+ model of one stream edge is `specs/Stream.tla`. Each invariant of the model is a rule below.
+
+Decisions for Blood 0.0.30:
+
+- A stream runs as two actors. The pump holds the source and the flow. The sink actor holds the sink. The mailbox of the sink actor is the bounded buffer. Fusing the source and the flow into one actor keeps the number of buffers at one.
+- A stored `fn` cannot capture a value (section 2). A `Flow` therefore holds one step function, and a run has one flow. A chain of flows needs capturing functions. A later ADR adds them.
+- A roster names roles with fixed types. `Stream.enlist<A, B>(roster, name)` adds the roles `<name>.pump` and `<name>.sink`. A roster holds one type pair for one name (ADR 0010 has the same limit for probes).
+- An element type is `std.Portable + std.Storable` and is not linear. A linear element (for example a message with a `Reply`) needs an ADR.
+- Demand moves upstream as `Upstream.Demand`. Elements move downstream as `Downstream.Element`. Both are plain enums, so a later stage, for example a socket source, can use the same protocol.
+- A cancel token is a `std.hot` box (ADR 0010). `Running.cancel` sets it, and the sink actor reads it before each element. A message in the mailbox cannot overtake the elements that are already in the buffer, and the token can.
+
+```blood
+pub enum StreamError { ZeroCapacity, SpawnFailed, Timeout }
+
+pub enum Upstream { Demand { n: u64 }, Cancel }
+
+pub enum Downstream<T> { Element { value: T }, Complete, Cancelled, Failed { error: StreamError } }
+
+pub const DEFAULT_STREAM_CAPACITY: u64 = 16
+
+pub struct StreamConfig { capacity: u64 }
+
+pub struct Source<T> { items: Vec<T> }
+
+pub enum Flow<A, B> { Map { step: fn(move A) -> B }, FilterMap { step: fn(move A) -> Option<B> } }
+
+pub struct Sink<T> { each: fn(move T) -> (), release: fn(move T) -> () }
+
+pub struct StreamReport { total: u64, delivered: u64, filtered: u64, released: u64 }
+
+pub struct NotStarted<A, B> { source: Source<A>, sink: Sink<B>, error: StreamError }
+
+pub linear struct Running {
+    priv pump: actors4blood.Ref<Upstream>,
+    priv token: u64,
+    priv report: std.sync.Channel<StreamReport>,
+}
+
+pub linear enum Waited { Done { report: StreamReport }, Pending { running: Running } }
+
+pub fn StreamConfig.standard() -> StreamConfig
+
+pub fn Flow.identity<T>() -> Flow<T, T>
+
+pub fn Stream.enlist<A: std.Portable + std.Storable, B: std.Portable + std.Storable>(
+    mut r: actors4blood.Roster, name: str,
+) -> ()
+
+pub fn Stream.run<A: std.Portable + std.Storable, B: std.Portable + std.Storable>(
+    mut sys: actors4blood.System, name: str, move source: Source<A>, move flow: Flow<A, B>, move sink: Sink<B>,
+    config: StreamConfig,
+) -> Result<Running, NotStarted<A, B>> needs { actors4blood.EventSink }
+
+pub fn Running.wait(move r: Running, timeout_ms: u64) -> Result<Waited, StreamError> needs { std.tasks.Tasks }
+
+pub fn Running.cancel(move r: Running) -> Result<StreamReport, StreamError> needs { std.tasks.Tasks }
+
+pub fn version() -> str
+```
+
+| Item | Purpose | Preconditions and postconditions | Ownership |
+|---|---|---|---|
+| `StreamError` | `ZeroCapacity`: the capacity is 0. `SpawnFailed`: the system refused a stage, for example because the roster has no `Stream.enlist` for the name. `Timeout`: a stage did not answer in time. | None. | Copy. |
+| `Upstream` | The messages that the pump gets. `Demand { n }` grants `n` more elements. `Cancel` tells the pump to release what it holds. | `n` is at least 1. | Copy. |
+| `Downstream<T>` | The messages that the sink actor gets. `Complete`: the source has ended. `Cancelled`: the pump has released its elements after a cancel. `Failed`: a stage failed. Each of the last three ends the stream. | Exactly one ending message comes, and it comes last. | Moves the element. |
+| `DEFAULT_STREAM_CAPACITY` | The capacity of a buffer when the caller does not change it. | Value 16. | Constant. |
+| `StreamConfig` | The settings of one run. `capacity` is the size of the buffer in elements. | `capacity` is at least 1 (**STR-2**). | Copy. |
+| `Source<T>` | The owned elements that the pump sends, in order. | None. | Owns the elements. `Stream.run` takes it by move. |
+| `Flow<A, B>` | One step between the source and the sink. `Map` turns each element into a new one. `FilterMap` turns it into `Some(new)` or into `None`. | `step` captures nothing. | The step consumes each element. |
+| `Sink<T>` | The end of the stream. `each` handles one element. `release` takes each element that the stream does not deliver. | `each` and `release` capture nothing. They must not block (coding standard 23). | The functions consume the elements. |
+| `StreamReport` | The count of the elements at the end. `total` is the number of elements of the source. | `total = delivered + filtered + released` (**STR-8**). | Copy. |
+| `NotStarted<A, B>` | A run that did not start. It returns the source and the sink with the reason. | The source and the sink are the values that the caller gave. | Returns the ownership. |
+| `Running` | A started stream. | Ends with `Running.cancel` or with `Waited.Done` from `Running.wait`. | Linear. |
+| `Waited` | The result of a wait. `Done` has the report. `Pending` gives the handle back. | `Pending` means that the stream runs. | Linear. `Pending` moves the handle back. |
+| `StreamConfig.standard` | A configuration with `DEFAULT_STREAM_CAPACITY`. | It cannot fail. | Returns a new value. |
+| `Flow.identity` | A flow that passes each element unchanged. | None. | Moves each element through. |
+| `Stream.enlist` | Adds the roles `<name>.pump` and `<name>.sink` for the element types `A` and `B` to a roster. | Call it in the roster function of each system that runs a stream with this name. | Borrows the roster. |
+| `Stream.run` | Starts the pump and the sink actor, and grants the first demand. | Pre: the roster has `Stream.enlist<A, B>` for `name`, and `config.capacity` is at least 1. Post: `Ok(running)`: the stream runs. `Err(n)`: no actor runs, and `n` holds the source and the sink. | Moves the source, the flow and the sink. Borrows the system for the call. |
+| `Running.wait` | Waits until the stream ends or the time ends. | `timeout_ms` is the longest wait. With `Tasks.Deterministic` the messages run after `body`, or in `run_until_idle` of the testkit. Call `run_until_idle` first, then `wait` with a short time. | Consumes the handle. `Pending` returns it. |
+| `Running.cancel` | Cancels the stream and waits for the report. | Post: both actors have stopped, and no element stays in a buffer (**STR-10**). | Consumes the handle. |
+| `version` | The release of the package, `0.2.0`. | None. | None. |
+
+- **STR-1** `StreamConfig.standard()` has `capacity` 16.
+- **STR-2** `Stream.run` refuses `capacity` 0 with `Err(NotStarted { error: ZeroCapacity })`. The error holds the source and the sink.
+- **STR-3** `Stream.run` refuses a name that `Stream.enlist<A, B>` did not add, and a name with other types, with `SpawnFailed`. The error holds the source and the sink. No actor runs.
+- **STR-4** Demand: the first demand is `capacity`. The sink actor grants one more unit for each element that it handled or released. The pump sends an element only when it holds demand, and each send uses one unit (`CreditFitsBuffer` in the model).
+- **STR-5** The buffer: the mailbox of the sink actor has the capacity `capacity + 1`. Granted demand and buffered elements are together at most `capacity`, so a send of an element never finds the mailbox full. The one extra place is for the ending message (`BoundedBuffer` in the model). The mailbox of the pump has the same size: each unit of demand is one message at most, and one place is for `Cancel`.
+- **STR-6** Back-pressure: when the mailbox refuses an element (`Rejected`), the element comes back to the pump. The pump does not retry it at once. It passes it to `Sink.release` and counts it in `released`. A refused element is never dropped.
+- **STR-7** The sink handles the elements in source order (`DeliveredInOrder` in the model).
+- **STR-8** Every element of the source is counted once: `total = delivered + filtered + released`. A `FilterMap` that returns `None` counts the element as `filtered`. An element that a stopped stage did not handle goes to `dead_letter` of the stage (MBX-6), which calls `Sink.release`. The report computes `released` as `total - delivered - filtered`, so it counts these elements too (`NoLoss` in the model).
+- **STR-9** When the source has no more elements and the buffer is empty, the pump sends `Complete`. The sink actor then sends the report, and `Running.wait` returns `Done { report }` (`EndsEventually` in the model).
+- **STR-10** Cancel: `Running.cancel` sets the cancel token and sends `Upstream.Cancel`. Each element that the sink actor takes after the token passes to `Sink.release`, not to `Sink.each` (`NoDeliveryAfterCancel`). The pump sends no more elements (`CancelStopsEmit`) and passes each unsent element to `Sink.release`. Then the pump sends `Cancelled`, and both actors stop. No element stays in a buffer or in the pump (`CancelDrains`, `EndedMeansEmpty`).
+- **STR-11** `Running.cancel` after the stream has completed returns the report of the completion. It releases nothing.
+- **STR-12** `Running.wait` returns `Pending { running }` when `timeout_ms` ends before the stream ends. The handle is never lost.
+- **STR-13** `Flow.identity` passes each element unchanged.
+- A stage handler does not block. The pump and the sink actor send with `Ref.try_tell`, and they never wait (coding standard 23).
+- The events of the core (`Enqueued`, `Rejected`, `DeadLetter`, `Stopped`) describe the two actors of a stream. Streams add no event type.
+- Limits: a stream has one flow (see the decisions above), and the pump holds the whole `Source` in memory. A lazy source, for example a socket, is a later `Source` variant through the same `Upstream` and `Downstream` protocol.
+
+## 10. Package `packages/actors4blood-net`
+
+Network adapters. Namespace `actors4blood_net`. Version 0.2.0. It depends on the core package. It needs the capability `.Net`, so a user grants `.Net` in `Dep { caps }` (see `scripts/consumers.sh`). A function that opens a socket declares `needs { std.sys.Net, std.tasks.Tasks }`. Blood 0.0.30 `std.sys` has TCP (`listen`, `accept`, `connect`, `send`, `recv`) and UDP (`bind_udp`, `dial_udp`). Tests provide the in-memory network `std.sim.SimNet`. No test opens a real socket.
+
+Decisions for Blood 0.0.30:
+
+- **A socket reader is a pump task, not an actor.** A stored handler `fn` carries no `needs`, so an actor handler cannot call `Net.recv`. The library function (`Tcp.serve`, `Tcp.connect` or `Udp.bind`) holds `needs { std.sys.Net, std.tasks.Tasks }` and starts pump tasks. A reader pump reads bytes, cuts frames, decodes each frame with the `Codec<M>`, and sends the result to the target actor as a message: `Ref.tell(target, wrap(Inbound...), ...)`. `wrap` is a captureless function that turns `Inbound<M>` into the message type `A` of the target. The target actor only handles messages. A pump task is the only place that waits.
+- **Blocking I/O stays out of the actor workers.** A pump task runs outside the workers of `System.run`, so a slow socket never delays an actor. A pump task that waits holds one OS thread (Q19, about 253 tasks). A connection has two pumps (reader and writer), and the accept loop has one. `TcpConfig.max_connections` (default 32) keeps the total below the limit. The core `blocking` context stays for actors that need long computation.
+- **Open item for the implementation issue.** A pump task must outlive the call that starts it, and it must keep the handler of `std.sys.Net`. If Blood 0.0.30 cannot do this, the implementation issue writes an ADR that changes `serve`, `connect` and `bind` to take the body of the program as a closure. The pure items (`Framing`, `FrameDecoder`) do not change.
+- **Write path.** `Connection.try_send` encodes the message on the caller, and puts the bytes in a bounded queue. A writer pump takes the bytes and calls `Net.send`. `try_send` never waits, so an actor handler can call it.
+- **Read path and back-pressure.** The pump keeps a message that the target refuses, and reads no more bytes until the target accepts it. The TCP window then slows the sender. A UDP datagram cannot be slowed, so the pump counts a refused datagram in `NetReport.refused`.
+
+```blood
+pub enum NetError { Io, Closed, Timeout, Overloaded, InvalidConfig, FrameTooLarge, Malformed { at: u64 } }
+
+pub struct ConnId { value: u64 }
+
+pub enum Framing { LengthPrefixed { max_len: u64 }, Lines { max_len: u64 } }
+
+pub enum CloseReason { Eof, Failed, Cancelled }
+
+pub struct NetReport { frames_in: u64, frames_out: u64, refused: u64 }
+
+pub struct Unsent<M> { msg: M, error: NetError }
+
+pub struct Datagram<M> { peer: std.sys.SocketAddr, msg: M }
+
+pub const DEFAULT_MAX_CONNECTIONS: u64 = 32
+
+pub const DEFAULT_OUT_CAPACITY: u64 = 64
+
+pub struct FrameDecoder { priv framing: Framing, priv pending: std.bytes.Bytes }
+
+pub struct Decoded<M> { messages: Vec<M>, error: Option<NetError> }
+
+pub fn FrameDecoder.new(framing: Framing) -> FrameDecoder
+
+pub fn FrameDecoder.feed<M, C: actors4blood.Codec<M>>(mut d: FrameDecoder, codec: C, bytes: [u8]) -> Decoded<M>
+
+pub fn Framing.encode<M, C: actors4blood.Codec<M>>(f: Framing, codec: C, msg: M) -> Result<std.bytes.Bytes, NetError>
+
+pub struct TcpConfig { framing: Framing, max_connections: u64, out_capacity: u64 }
+
+pub struct Connection { priv id: ConnId, priv tap: u64 }
+
+pub enum Inbound<M> {
+    Opened { conn: Connection }
+    Message { conn: ConnId, msg: M }
+    Closed { conn: ConnId, reason: CloseReason }
+}
+
+pub linear struct Listener { priv tap: u64, priv port: u16 }
+
+pub fn TcpConfig.standard(framing: Framing) -> TcpConfig
+
+pub fn Connection.id(c: Connection) -> ConnId
+
+pub fn Tcp.serve<A: std.Portable + std.Storable, M: std.Portable + std.Storable, C: actors4blood.Codec<M>>(
+    addr: std.sys.SocketAddr, config: TcpConfig, codec: C, target: actors4blood.Ref<A>, wrap: fn(move Inbound<M>) -> A,
+) -> Result<Listener, NetError> needs { std.sys.Net, std.tasks.Tasks }
+
+pub fn Tcp.connect<A: std.Portable + std.Storable, M: std.Portable + std.Storable, C: actors4blood.Codec<M>>(
+    addr: std.sys.SocketAddr, config: TcpConfig, codec: C, target: actors4blood.Ref<A>, wrap: fn(move Inbound<M>) -> A,
+) -> Result<Connection, NetError> needs { std.sys.Net, std.tasks.Tasks }
+
+pub fn Connection.try_send<M, C: actors4blood.Codec<M>>(c: Connection, codec: C, move msg: M) -> Result<(), Unsent<M>>
+
+pub fn Connection.close(move c: Connection) -> ()
+
+pub fn Listener.port(l: Listener) -> u16
+
+pub fn Listener.close(move l: Listener) -> Result<NetReport, NetError> needs { std.tasks.Tasks }
+
+pub linear struct UdpSocket { priv tap: u64, priv port: u16 }
+
+pub fn Udp.bind<A: std.Portable + std.Storable, M: std.Portable + std.Storable, C: actors4blood.Codec<M>>(
+    addr: std.sys.SocketAddr, codec: C, target: actors4blood.Ref<A>, wrap: fn(move Datagram<M>) -> A,
+) -> Result<UdpSocket, NetError> needs { std.sys.Net, std.tasks.Tasks }
+
+pub fn UdpSocket.try_send_to<M, C: actors4blood.Codec<M>>(
+    s: UdpSocket, codec: C, peer: std.sys.SocketAddr, move msg: M,
+) -> Result<(), Unsent<M>>
+
+pub fn UdpSocket.port(s: UdpSocket) -> u16
+
+pub fn UdpSocket.close(move s: UdpSocket) -> Result<NetReport, NetError> needs { std.tasks.Tasks }
+
+pub fn version() -> str
+```
+
+| Item | Purpose | Preconditions and postconditions | Ownership |
+|---|---|---|---|
+| `NetError` | `Io`: the socket failed. `Closed`: the connection or the socket has closed. `Timeout`: a connect did not end in time. `Overloaded`: a queue is full. `InvalidConfig`: a setting is out of range (**NET-6**). `FrameTooLarge`: a frame is longer than `max_len`. `Malformed { at }`: the codec refused the frame, at byte `at` of the frame. | None. | Copy. |
+| `ConnId` | The identity of a connection in one listener or client. | Unique while the connection is open. | Copy. |
+| `Framing` | How a stream of bytes is cut into frames. `LengthPrefixed`: a 4-byte big-endian length, then the bytes of one encoded message. `Lines`: the bytes of one encoded message, then `\n`. | `max_len` is the longest frame body in bytes, and is at least 1. | Copy. |
+| `CloseReason` | Why a connection closed. `Eof`: the peer closed. `Failed`: an I/O error or a bad frame. `Cancelled`: `Listener.close` or `Connection.close`. | None. | Copy. |
+| `NetReport` | The counts at the end of a listener or a socket. `refused` is the number of inbound messages that the target did not take before the end, and the number of connections that the accept loop refused. | None. | Copy. |
+| `Unsent<M>` | A message that a send did not take, with the reason. | The message is the value that the caller gave. | Returns the ownership. |
+| `Datagram<M>` | A decoded UDP datagram, or a message to send. `peer` is the sender or the receiver. | None. | Owns the message. |
+| `DEFAULT_MAX_CONNECTIONS`, `DEFAULT_OUT_CAPACITY` | The defaults of `TcpConfig.standard`. | Values 32 and 64. | Constants. |
+| `FrameDecoder` | The state of the cut of one byte stream. It keeps the bytes of an incomplete frame. | One decoder for each stream. It is pure: no effect. | Owns the pending bytes. |
+| `Decoded<M>` | The result of `feed`: the messages of the complete frames, and the error that stopped the decoding. | `messages` keeps all messages that came before the error (**NET-3**). | Owns the messages. |
+| `FrameDecoder.new` | Makes an empty decoder. | It cannot fail. | Returns a new value. |
+| `FrameDecoder.feed` | Adds bytes, and returns every complete frame as a message. | Post: the same bytes in any split give the same messages (**NET-2**). After an error the decoder is not usable. | Borrows the bytes. Returns owned messages. |
+| `Framing.encode` | Turns a message into one frame. | Decodes back with `FrameDecoder.feed` (**NET-1**). | Borrows the message (COD-3). Returns the bytes. |
+| `TcpConfig` | The settings of a TCP listener or client. `max_connections` is the number of open connections. `out_capacity` is the number of frames in the write queue. | Both are at least 1. `max_connections` is at most 100. | Copy. |
+| `Connection` | A handle to send on one connection. | Valid after the connection closes. A send then fails with `Closed`. | Copy. |
+| `Inbound<M>` | The facts that the target actor gets from one connection. | **NET-7** gives the order. | Moves the message. |
+| `Listener` | A running TCP server. | Ends with `Listener.close`. | Linear. |
+| `TcpConfig.standard` | A configuration with the defaults. | It cannot fail. | Returns a new value. |
+| `Connection.id` | Gives the connection id. | None. | Borrows the handle. |
+| `Tcp.serve` | Listens on `addr`, accepts connections and starts two pump tasks for each. | Post: `Ok(listener)`. Each connection sends `Opened`, `Message` and `Closed` to `target` through `wrap` (**NET-6**, **NET-7**). | Borrows the address and the codec. `target` is a copy of a ref. |
+| `Tcp.connect` | Opens one client connection and starts its pump tasks. | Post: `Ok(connection)`. The target gets `Message` and `Closed`, and the caller has the handle already. | As `Tcp.serve`. |
+| `Connection.try_send` | Encodes a message and queues the frame. Never waits. | `Err(Unsent)` returns the message with `Overloaded` (queue full), `Closed`, or `Malformed` (the codec refused it) (**NET-10**). | Borrows the codec. Moves the message. |
+| `Connection.close` | Closes the connection after the writer has written the queued frames. | The target gets `Closed { reason: Cancelled }`. | Consumes the handle. |
+| `Listener.port` | Gives the port that the listener uses. | Useful when the address has port 0. | Borrows the listener. |
+| `Listener.close` | Stops the accept loop, closes every connection, and waits for the pump tasks. | Post: no pump task runs (**NET-11**). | Consumes the listener. |
+| `UdpSocket` | A bound UDP socket with one reader pump and one writer pump. | Ends with `UdpSocket.close`. | Linear. |
+| `Udp.bind` | Binds `addr`, and starts the pumps. Each datagram is one frame, without framing. | Post: each datagram goes to `target` through `wrap` as `Datagram<M>` (**NET-12**). | As `Tcp.serve`. |
+| `UdpSocket.try_send_to` | Encodes a message, and queues a datagram for `peer`. Never waits. | As `Connection.try_send` (**NET-13**). | Borrows the socket and the codec. Moves the message. |
+| `UdpSocket.port` | Gives the bound port. | None. | Borrows the socket. |
+| `UdpSocket.close` | Stops the pumps, and waits for them. | Post: no pump task runs (**NET-14**). | Consumes the socket. |
+| `version` | The release of the package, `0.2.0`. | None. | None. |
+
+- **NET-1** `Framing.encode` with `LengthPrefixed` gives 4 bytes of big-endian length and then the codec bytes. With `Lines` it gives the codec bytes and `\n`. It borrows the message. A frame that is longer than `max_len` gives `FrameTooLarge`. A codec error gives `Malformed`.
+- **NET-2** `FrameDecoder.feed` returns each complete frame as a message, in order, and keeps the bytes of an incomplete frame for the next call. The same bytes give the same messages in any split, also a split of one byte each.
+- **NET-3** A frame that the codec refuses ends the decoding: `error` is `Some(Malformed { at })`, and `messages` holds every message that came before the frame. No message is lost and nothing traps.
+- **NET-4** A frame that is longer than `max_len` gives `error: Some(FrameTooLarge)` when its length is known (`LengthPrefixed`) or when the pending bytes pass `max_len` (`Lines`). The decoder never holds more than `max_len` bytes of one frame plus the length field.
+- **NET-5** `TcpConfig.standard(framing)` has `max_connections` 32 and `out_capacity` 64.
+- **NET-6** `Tcp.serve`, `Tcp.connect` and `Udp.bind` start pump tasks, and return. No handler waits on a socket. `max_connections` 0 or above 100, and `out_capacity` 0, give `InvalidConfig` and start no task.
+- **NET-7** For one connection the target gets `Opened` first, then each `Message` in the order of the bytes, then `Closed` exactly once. A client connection from `Tcp.connect` has no `Opened`.
+- **NET-8** The pump sends each message with `Ref.tell`. A message that the target refuses stays in the pump. The pump reads no more bytes until the target takes the message. When the connection ends, the pump counts the held message in `NetReport.refused`. No message is dropped without a count.
+- **NET-9** The accept loop closes each connection above `max_connections` before it sends `Opened`. The peer sees the close. The target sees nothing, and the report counts the connection in `NetReport.refused`.
+- **NET-10** `Connection.try_send` does not wait. It returns `Err(Unsent { msg, error })` with the same message: `Overloaded` when the queue is full, `Closed` when the connection has closed, and `Malformed { at }` when the codec refuses the message. Each queued frame is written, or counted when the connection fails first.
+- **NET-11** `Listener.close` stops the accept loop. Each open connection writes its queued frames, closes, and gives `Closed { reason: Cancelled }` to the target. The report has `frames_in`, `frames_out` and `refused`. No pump task runs after `close` returns.
+- **NET-12** `Udp.bind` gives each datagram to the target as one `Datagram { peer, msg }`. The pump sends with `Ref.try_tell`. A datagram that the target refuses, or that the codec refuses, is counted in `NetReport.refused`.
+- **NET-13** `UdpSocket.try_send_to` does not wait. It returns the message in `Unsent` like **NET-10**.
+- **NET-14** `UdpSocket.close` stops the pumps, and returns the report. No pump task runs after it returns.
+- The net package adds no event type. The core events of the target actor show each message that the pump sent.
+- A later TLS or WebSocket adapter is a new package. It does not change these items.
+
+## 11. Package `packages/actors4blood-agents`
+
+Agents (Q12). Namespace `actors4blood_agents`. Version 0.2.0. It depends on the core package. An agent is an actor that runs turns. Each turn reads one input, and gives a new state, messages for other agents, and an answer for an asker. The agents talk through a directory of names. The package is built from actors, ask and events. It has no model API and no network. A model call is a message to an actor that the program writes.
+
+Decisions for Blood 0.0.30:
+
+- A turn is one handler call. The step function cannot capture or block, so it returns the messages that it wants to send in its `Outcome`. The runtime sends them after the turn, with `Ref.try_tell`. Only the runtime holds the directory.
+- A message that the runtime cannot deliver comes back to the sender as `Input.Undelivered`, in its next turn. The agent then decides what to do. Nothing is dropped.
+- A `Reply` never reaches the step function. The runtime ends it after the turn with the `answer` of the outcome (`Reply.send`), or with `Reply.cancel` (section 3.5). The step function sees only `wants_answer`.
+- A turn budget stops a loop of agents that talk to each other for ever. A turn after the budget fails with a declared error, and supervision decides (section 3.7).
+- A directory is a shared handle in a `std.hot` box (ADR 0010). All copies see the same names. An agent can send to an agent that starts later.
+- The events are the events of the core. Each turn is one activation of an actor, so `Enqueued`, `Handled`, `Failed` and `Stopped` describe it. `Directory.lookup` and `Ref.id` give the `ActorId` of an agent name. Agents add no event type.
+- A roster names roles with fixed types. `Agent.enlist<S, M>(roster, role)` adds the role. `AgentSpec.role` names it. `AgentSpec.name` is the unique name of the agent.
+
+```blood
+pub enum AgentError { DuplicateName, ZeroBudget, Spawn { error: actors4blood.SystemError } }
+
+pub struct Budget { max_turns: u64 }
+
+pub enum AgentNext { Continue, Stop }
+
+pub enum Input<M> {
+    Message { from: str, body: M, wants_answer: bool }
+    Undelivered { to: str, body: M, reason: actors4blood.RejectReason }
+}
+
+pub struct Outgoing<M> { to: str, body: M }
+
+pub struct Outcome<S, M> { state: S, send: Vec<Outgoing<M>>, answer: Option<M>, next: AgentNext }
+
+pub enum AgentFailure<M> {
+    Unknown { body: M }
+    Refused { body: M, reason: actors4blood.RejectReason }
+    Unanswered { error: actors4blood.AskError }
+}
+
+pub linear enum Envelope<M> {
+    Tell { from: str, body: M }
+    Ask { from: str, body: M, reply: actors4blood.Reply<M> }
+}
+
+pub struct AgentSpec<S, M> {
+    name: str
+    role: str
+    budget: Budget
+    init: fn() -> Result<S, actors4blood.ActorError>
+    step: fn(move S, move Input<M>) -> Result<Outcome<S, M>, actors4blood.ActorError>
+    lost: fn(move M) -> ()
+}
+
+pub const DEFAULT_MAX_TURNS: u64 = 1000
+
+pub struct Directory<M> { priv tap: u64, priv last: Option<actors4blood.Ref<Envelope<M>>> }
+
+pub fn Budget.standard() -> Budget
+
+pub fn Directory.new<M>() -> Directory<M>
+
+pub fn Directory.lookup<M>(d: Directory<M>, name: str) -> Option<actors4blood.Ref<Envelope<M>>>
+
+pub fn Agent.enlist<S: std.Portable + std.Storable, M: std.Portable + std.Storable>(
+    mut r: actors4blood.Roster, role: str,
+) -> ()
+
+pub fn Agent.spawn<S: std.Portable + std.Storable, M: std.Portable + std.Storable>(
+    mut sys: actors4blood.System, d: Directory<M>, move spec: AgentSpec<S, M>,
+) -> actors4blood.Ref<Envelope<M>> needs { actors4blood.EventSink } fails { AgentError }
+
+pub fn Agent.tell<M: std.Portable + std.Storable>(
+    d: Directory<M>, from: str, to: str, move body: M,
+) -> Result<(), AgentFailure<M>>
+
+pub fn Agent.ask<M: std.Portable + std.Storable>(
+    d: Directory<M>, from: str, to: str, move body: M, timeout_ms: u64,
+) -> Result<M, AgentFailure<M>> needs { std.tasks.Tasks }
+
+pub fn version() -> str
+```
+
+| Item | Purpose | Preconditions and postconditions | Ownership |
+|---|---|---|---|
+| `AgentError` | The declared errors of `Agent.spawn`. `DuplicateName`: the directory has the name. `ZeroBudget`: `max_turns` is 0. `Spawn`: the system refused the actor. | None. | Owns its error. |
+| `Budget` | The most turns that an agent may run. | `max_turns` is at least 1 (**AGT-3**). | Copy. |
+| `AgentNext` | `Continue` waits for the next input. `Stop` ends the agent. | None. | Copy. |
+| `Input<M>` | What a turn reads. `Message`: a message of an agent or of a caller. `wants_answer` is true for an ask. `Undelivered`: a message of this agent that the runtime could not deliver. | **AGT-8** gives the order. | Moves the body. |
+| `Outgoing<M>` | A message that the agent wants to send, to the agent `to`. | None. | Moves the body. |
+| `Outcome<S, M>` | The result of a turn: the new state, the messages to send, the answer and the next step. | `answer` is used only for an input with `wants_answer`. | Moves all fields. |
+| `AgentFailure<M>` | Why `tell` or `ask` has no value. `Unknown`: no agent has the name. `Refused`: the mailbox refused the message. `Unanswered`: the ask got no answer. | `Unknown` and `Refused` return the body. | Moves the body back. |
+| `Envelope<M>` | The mailbox message of an agent. `Ask` holds the `Reply`. | The runtime ends each `Reply` (**AGT-10**). | Linear. |
+| `AgentSpec<S, M>` | Everything that `Agent.spawn` needs. `init` builds the state. `step` runs one turn. `lost` takes each message that the agent does not handle. | `name` is unique in the directory. `role` is the role of `Agent.enlist`. The functions capture nothing and do not block. | Owns its fields. `spawn` takes it by move. |
+| `DEFAULT_MAX_TURNS` | The budget of `Budget.standard`. | Value 1000. | Constant. |
+| `Directory<M>` | The names of the agents and their refs. | All copies see the same names. | Copy. |
+| `Budget.standard` | A budget with `DEFAULT_MAX_TURNS`. | It cannot fail. | Returns a new value. |
+| `Directory.new` | An empty directory. | It cannot fail. | Returns a new value. |
+| `Directory.lookup` | Gives the ref of an agent. | `None` for an unknown name. | Returns a copy of the ref. |
+| `Agent.enlist` | Adds the role for the state type `S` and the message type `M` to a roster. | Call it in the roster function of each system that runs agents. | Borrows the roster. |
+| `Agent.spawn` | Starts an agent and adds its name to the directory. | Post: the ref is valid, and `lookup` finds the name. It fails with `AgentError`, and creates no actor, in the cases of **AGT-2** and **AGT-3**. | Moves the spec. Borrows the system for the call. |
+| `Agent.tell` | Sends a message to an agent, and never waits. | `from` is the name that the receiver sees. `Err` returns the body. | Moves the body. |
+| `Agent.ask` | Sends a message with a `Reply`, and waits for the answer. | Do not call it in a handler. With `Tasks.Deterministic` in `body` it ends with `Timeout`. | Moves the body. The answer moves to the caller. |
+| `version` | The release of the package, `0.2.0`. | None. | None. |
+
+- **AGT-1** `Budget.standard()` has `max_turns` 1000. `Directory.new()` holds no agent.
+- **AGT-2** `Agent.spawn` with a name that the directory already has fails with `DuplicateName`. It creates no actor and changes nothing.
+- **AGT-3** `Agent.spawn` with `max_turns` 0 fails with `ZeroBudget`. A refusal of `System.spawn` becomes `Spawn { error }`. In both cases no actor runs.
+- **AGT-4** `Agent.tell` and `Agent.ask` to a name that no agent has return `Err(Unknown { body })` with the same body. Nothing is sent.
+- **AGT-5** `Agent.tell` never waits. A mailbox that is full or stopped gives `Err(Refused { body, reason })` with the same body (MBX-4).
+- **AGT-6** An agent does one turn for each `Envelope`, in mailbox order (ACT-2). The turn calls `step` with `Input.Message`. The `state` of the outcome is the state of the next turn.
+- **AGT-7** After a turn, the runtime sends each `Outgoing` in list order with `Ref.try_tell`. It never waits. The receiver sees `from` as the name of the sending agent.
+- **AGT-8** A message that the runtime cannot deliver (unknown name, full mailbox, stopped agent) is kept in the state of the sender. The next turn gets it as `Input.Undelivered { to, body, reason }` before any `Message`. An agent that stops with such messages passes each of them to `lost`.
+- **AGT-9** For an `Ask` the turn must set `answer`. The runtime then calls `Reply.send` with it. When `answer` is `None`, or when the step returns `Err`, the runtime calls `Reply.cancel`, and the asker gets `Unanswered { error: Abandoned }`. After `timeout_ms` the asker gets `Unanswered { error: Timeout }`.
+- **AGT-10** Each `Reply` in an `Envelope` ends exactly once. This includes the envelopes that the agent does not handle because it stops: `dead_letter` cancels the reply and calls `lost` with the body (SUP-7).
+- **AGT-11** After `max_turns` turns the next turn does not call `step`. It returns `Err(ActorError { reason: "turn budget" })`, so supervision decides (ACT-3). The count of turns restarts after a restart of the actor.
+- **AGT-12** A turn with `next: Stop` stops the agent with `StopReason.Requested` (ACT-4).
+- **AGT-13** `Directory.lookup` gives the ref of a started agent. `Ref.id` of that ref is the `ActorId` in the events of the core.

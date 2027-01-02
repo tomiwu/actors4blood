@@ -1,0 +1,35 @@
+namespace actors4blood_agents
+
+pub const DEFAULT_MAX_TURNS: u64 = 1000
+
+@derive(Copy)
+pub struct Directory<M> { priv tap: u64, priv last: Option<actors4blood.Ref<Envelope<M>>> }
+
+pub fn Budget.standard() -> Budget { Budget { max_turns: DEFAULT_MAX_TURNS } }
+
+pub fn Directory.new<M>() -> Directory<M> { Directory { tap: 0, last: .None } }
+
+pub fn Directory.lookup<M>(d: Directory<M>, name: str) -> Option<actors4blood.Ref<Envelope<M>>> { .None }
+
+pub fn Agent.enlist<S: std.Portable + std.Storable, M: std.Portable + std.Storable>(
+    mut r: actors4blood.Roster, role: str,
+) -> () {
+}
+
+pub fn Agent.spawn<S: std.Portable + std.Storable, M: std.Portable + std.Storable>(
+    mut sys: actors4blood.System, d: Directory<M>, move spec: AgentSpec<S, M>,
+) -> actors4blood.Ref<Envelope<M>> needs { actors4blood.EventSink } fails { AgentError } {
+    fail AgentError.NotImplemented
+}
+
+pub fn Agent.tell<M: std.Portable + std.Storable>(
+    d: Directory<M>, from: str, to: str, move body: M,
+) -> Result<(), AgentFailure<M>> {
+    .Err(.Unknown { body })
+}
+
+pub fn Agent.ask<M: std.Portable + std.Storable>(
+    d: Directory<M>, from: str, to: str, move body: M, timeout_ms: u64,
+) -> Result<M, AgentFailure<M>> needs { std.tasks.Tasks } {
+    .Err(.Unknown { body })
+}

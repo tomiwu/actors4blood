@@ -1,0 +1,47 @@
+namespace actors4blood_net
+
+@derive(Copy, Eq, Show)
+pub struct TcpConfig { framing: Framing, max_connections: u64, out_capacity: u64 }
+
+@derive(Copy, Eq, Show)
+pub struct Connection { priv id: ConnId, priv tap: u64 }
+
+pub enum Inbound<M> {
+    Opened { conn: Connection }
+    Message { conn: ConnId, msg: M }
+    Closed { conn: ConnId, reason: CloseReason }
+}
+
+pub linear struct Listener { priv tap: u64, priv port: u16 }
+
+pub fn TcpConfig.standard(framing: Framing) -> TcpConfig {
+    TcpConfig { framing, max_connections: DEFAULT_MAX_CONNECTIONS, out_capacity: DEFAULT_OUT_CAPACITY }
+}
+
+pub fn Connection.id(c: Connection) -> ConnId { c.id }
+
+pub fn Tcp.serve<A: std.Portable + std.Storable, M: std.Portable + std.Storable, C: actors4blood.Codec<M>>(
+    addr: std.sys.SocketAddr, config: TcpConfig, codec: C, target: actors4blood.Ref<A>, wrap: fn(move Inbound<M>) -> A,
+) -> Result<Listener, NetError> needs { std.sys.Net, std.tasks.Tasks } {
+    .Err(.NotImplemented)
+}
+
+pub fn Tcp.connect<A: std.Portable + std.Storable, M: std.Portable + std.Storable, C: actors4blood.Codec<M>>(
+    addr: std.sys.SocketAddr, config: TcpConfig, codec: C, target: actors4blood.Ref<A>, wrap: fn(move Inbound<M>) -> A,
+) -> Result<Connection, NetError> needs { std.sys.Net, std.tasks.Tasks } {
+    .Err(.NotImplemented)
+}
+
+pub fn Connection.try_send<M, C: actors4blood.Codec<M>>(c: Connection, codec: C, move msg: M) -> Result<(), Unsent<M>> {
+    .Err(Unsent { msg, error: .NotImplemented })
+}
+
+pub fn Connection.close(move c: Connection) -> () {
+}
+
+pub fn Listener.port(l: Listener) -> u16 { l.port }
+
+pub fn Listener.close(move l: Listener) -> Result<NetReport, NetError> needs { std.tasks.Tasks } {
+    let Listener { tap: _, port: _ } = move l
+    .Err(.NotImplemented)
+}

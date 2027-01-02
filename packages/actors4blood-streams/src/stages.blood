@@ -1,0 +1,16 @@
+namespace actors4blood_streams
+
+pub const DEFAULT_STREAM_CAPACITY: u64 = 16
+
+@derive(Copy, Eq, Show)
+pub struct StreamConfig { capacity: u64 }
+
+pub struct Source<T> { items: Vec<T> }
+
+pub enum Flow<A, B> { Map { step: fn(move A) -> B }, FilterMap { step: fn(move A) -> Option<B> } }
+
+pub struct Sink<T> { each: fn(move T) -> (), release: fn(move T) -> () }
+
+pub fn StreamConfig.standard() -> StreamConfig { StreamConfig { capacity: DEFAULT_STREAM_CAPACITY } }
+
+pub fn Flow.identity<T>() -> Flow<T, T> { Flow.Map { step: { move item => item } } }

@@ -1,0 +1,25 @@
+namespace actors4blood_net
+
+@derive(Copy, Eq, Show)
+pub enum NetError {
+    Io, Closed, Timeout, Overloaded, InvalidConfig, FrameTooLarge, Malformed { at: u64 }, NotImplemented
+}
+
+@derive(Copy, Eq, Show)
+pub struct ConnId { value: u64 }
+
+@derive(Copy, Eq, Show)
+pub enum Framing { LengthPrefixed { max_len: u64 }, Lines { max_len: u64 } }
+
+@derive(Copy, Eq, Show)
+pub enum CloseReason { Eof, Failed, Cancelled }
+
+@derive(Copy, Eq, Show)
+pub struct NetReport { frames_in: u64, frames_out: u64, refused: u64 }
+
+pub struct Unsent<M> { msg: M, error: NetError }
+
+pub struct Datagram<M> { peer: std.sys.SocketAddr, msg: M }
+
+pub const DEFAULT_MAX_CONNECTIONS: u64 = 32
+pub const DEFAULT_OUT_CAPACITY: u64 = 64

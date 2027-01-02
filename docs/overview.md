@@ -1,6 +1,6 @@
 # Overview
 
-actors4blood is a workspace of small Blood packages. v0.1 contains the core package, the testkit, benchmarks and examples.
+actors4blood is a workspace of small Blood packages. v0.1 contains the core package, the testkit, benchmarks and examples. The contracts and the stubs of the v0.2 packages (streams, net, agents) are in [contracts.md](contracts.md) and [ADR 0012](adr/0012-v0-2-contracts-streams-net-agents.md).
 
 ```text
 sender --move message--> mailbox (bounded, 256) --> worker --> actor handler (move state, move message)
@@ -38,9 +38,9 @@ Design rules:
 - Only `main` in an example or a program provides real effect handlers. Library code declares `needs` and `fails`.
 - A trap ends the process. Supervision covers declared errors only.
 
-The TLA+ model in `specs/` covers the mailbox, ask and Reply, and supervision.
+The TLA+ model in `specs/` covers the mailbox, ask and Reply, supervision, and one stream edge (demand, bounded buffer and cancellation).
 The CI job `model` runs TLC on each spec.
 Each seeded bug in `specs/mutations.txt` must make TLC fail.
-A change to the mailbox, Reply or supervision rules changes the model first.
+A change to the mailbox, Reply, supervision or stream rules changes the model first.
 
 See [PRD.md](PRD.md), [contracts.md](contracts.md) and [adr/0001-core-runtime.md](adr/0001-core-runtime.md).

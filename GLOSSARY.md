@@ -18,6 +18,9 @@
 | Shared<T> | A linear handle with an atomic reference count for read-only data that many actors read. |
 | Chunked<T> | A buffer split into disjoint owned parts for worker actors. |
 | Event data | Records of actor lifecycle and message flow for visualization, observability and audit. |
+| Demand | The number of elements that a stream stage is ready to take. A producer sends only as many elements as the demand allows. |
+| Pump | A stage that moves data between an actor and a source: the pump of a stream sends elements, and a pump task of the net package reads a socket. |
+| Agent | An actor that runs turns: it reads an input and gives a new state, messages for other agents and an answer. |
 | Codec | The interface that turns messages into bytes and back. JSON first, protobuf later. |
 | CRAP | Change Risk Anti-Patterns score: cc² × (1 − cov)³ + cc. Every function must be below 6. |
 | GATE=github | GitHub Actions and branch protection on main are the merge gate. |
