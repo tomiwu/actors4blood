@@ -260,6 +260,13 @@ def check_members(workspace_text, manifests):
                      if m + "/package.blood" in manifests and not re.search(r"^\s*caps:", manifests[m + "/package.blood"], re.M)]
 
 
+def check_git_deps(texts):
+    """A package with a Git dependency needs `blood pkg fetch` in the bench script, or a clean checkout has no receipt."""
+    has_git = any(f.endswith("package.blood") and ".Git" in t for f, t in texts.items())
+    script = texts.get("scripts/bench.sh", "")
+    return ["scripts/bench.sh: must run `blood pkg fetch` because a package has a Git dependency"] if has_git and "blood pkg fetch" not in script else []
+
+
 def tracked_files():
     out = subprocess.run(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
                          cwd=ROOT, check=True, stdout=subprocess.PIPE).stdout
@@ -291,6 +298,7 @@ def main():
     errors += check_version_pins(texts)
     errors += check_contracts.check(texts)
     errors += check_specs(texts)
+    errors += check_git_deps(texts)
     needed = [CI_PATH, "scripts/protect-main.sh", ".sandcastle/main.mts", "scripts/precommit.sh"]
     errors += [f"{f}: is missing" for f in needed if f not in texts]
     if all(f in texts for f in needed):

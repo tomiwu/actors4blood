@@ -6,6 +6,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 cd "$ROOT"
+blood pkg fetch
 blood bench --json bench > "$tmp/report.json"
 blood build bench.main --release -o "$tmp/versus"
 "$tmp/versus" > "$tmp/versus.json"
