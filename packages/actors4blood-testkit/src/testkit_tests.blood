@@ -43,3 +43,50 @@ test "a probe receives the messages that a core actor sends in the same run" {
         assert answer == .Ok([8, 10])
     }
 }
+
+priv fn no_actors(mut r: actors4blood.Roster) -> () { }
+
+priv fn spawn_without_role(mut sys: actors4blood.System) -> bool needs { actors4blood.EventSink } {
+    match Probe.spawn<u64>(mut sys) {
+        .Err(e) => e == .SpawnFailed,
+        .Ok(p) => { let _ = Probe.close(move p); false },
+    }
+}
+
+test "spawn fails with SpawnFailed when the roster has no probe role" {
+    provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } {
+        let (failed, _) = actors4blood.System.run(actors4blood.SystemConfig.standard(1, 1), no_actors, spawn_without_role)?
+        assert failed
+    }
+}
+
+priv fn idle_with_workers(mut sys: actors4blood.System) -> bool needs { std.tasks.Tasks } {
+    run_until_idle(mut sys) is .Err(.NotDeterministic)
+}
+
+test "run_until_idle fails with NotDeterministic when real workers run the messages" {
+    provide { std.tasks.PoolTasks, actors4blood.EventSink.Discard } {
+        let (failed, _) = actors4blood.System.run(actors4blood.SystemConfig.standard(1, 1), worker_probes, idle_with_workers)?
+        assert failed
+    }
+}
+
+priv fn worker_probes(mut r: actors4blood.Roster) -> () { Probe.enlist<u64>(mut r) }
+
+priv fn read_with_workers(mut sys: actors4blood.System) -> Result<u64, TestkitError>
+    needs { std.tasks.Tasks, actors4blood.EventSink } {
+    let p = Probe.spawn<u64>(mut sys)?
+    let sent = actors4blood.Ref.try_tell(Probe.target(p), 9).is_ok()
+    let got = Probe.expect(mut p, 5000)
+    let unread = Probe.close(move p)?
+    if sent && unread == [] { got } else { .Err(.Unexpected) }
+}
+
+test "a probe reads a message while real workers run" {
+    provide { std.tasks.PoolTasks, actors4blood.EventSink.Discard } {
+        let (answer, _) = actors4blood.System.run(
+            actors4blood.SystemConfig.standard(1, 1), worker_probes, { mut sys => read_with_workers(mut sys) },
+        )?
+        assert answer == .Ok(9)
+    }
+}

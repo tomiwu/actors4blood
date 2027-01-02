@@ -30,7 +30,7 @@ pub fn System.run<R: ?Discard>(
     let sys = System {
         inboxes: sinks_of(inboxes), pools: pools_of(config.contexts),
         roster: roster_of(roster), actors: [], late: late.sink(), events: events.sink(),
-        ready: if inline { std.mem.replace(mut inboxes, Vec.new_linear<std.sync.Channel<Activation>>()) } else { Vec.new_linear<std.sync.Channel<Activation>>() },
+        ready: ready_inboxes(inline, mut inboxes),
     }
     let result = if inline {
         run_inline(events, seq, mut sys, body)
@@ -45,6 +45,13 @@ pub fn System.run<R: ?Discard>(
     std.sync.Channel.release(move late)
     Vec.drain_with(move inboxes) { move inbox => std.sync.Channel.release(move inbox) }
     (result, report)
+}
+
+priv fn ready_inboxes(
+    inline: bool, mut inboxes: Vec<std.sync.Channel<Activation>>,
+) -> Vec<std.sync.Channel<Activation>> {
+    if inline { return std.mem.replace(mut inboxes, Vec.new_linear<std.sync.Channel<Activation>>()) }
+    Vec.new_linear<std.sync.Channel<Activation>>()
 }
 
 priv fn run_inline<R: ?Discard>(

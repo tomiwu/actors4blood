@@ -4,22 +4,43 @@ namespace actors4blood_testkit
 pub enum TestkitError { Timeout, Unexpected, SpawnFailed, NotDeterministic }
 
 pub linear struct Probe<M: std.Portable + std.Storable> {
-    priv target: actors4blood.Ref<M>, priv tap: u64, priv inbox: std.sync.Channel<M>, priv held: Option<M>,
+    priv target: actors4blood.Ref<M>,
+    priv tap: u64,
+    priv inbox: std.sync.Channel<M>,
+    priv held: Option<M>,
 }
 
-priv fn forward<M: std.Portable + std.Storable>(tap: u64, move msg: M) -> bool {
-    match move std.hot.try_box_lease<std.sync.Sink<M>>(tap, std.hot.box_key<std.sync.Sink<M>>()) {
-        .Claimed(claimed) => {
-            let (lease, sink) = move claimed
-            let sent = sink.try_send(move msg) is .Ok(_)
-            std.hot.box_restore(move lease, move sink)
-            sent
-        },
-        .Busy | .Invalid => false,
+priv fn lease_tap<M: std.Portable + std.Storable>(
+    tap: u64,
+) -> Option<(std.hot.BoxLease<std.sync.Sink<M>>, std.sync.Sink<M>)> {
+    while true {
+        match move std.hot.try_box_lease<std.sync.Sink<M>>(tap, std.hot.box_key<std.sync.Sink<M>>()) {
+            .Claimed(claimed) => { return .Some(move claimed) },
+            .Busy => { },
+            .Invalid => { break },
+        }
+    }
+    .None
+}
+
+priv fn delivered<M: std.Portable + std.Storable>(sink: std.sync.Sink<M>, move msg: M) -> bool {
+    match move sink.try_send(move msg) {
+        .Ok(_) => true,
+        .Err(.Full { item: _ }) | .Err(.Closed { item: _ }) => false,
     }
 }
 
-priv fn record<M: std.Portable + std.Storable>(move tap: u64, move msg: M) -> Result<actors4blood.Next<u64>, actors4blood.ActorError> {
+priv fn forward<M: std.Portable + std.Storable>(tap: u64, move msg: M) -> bool {
+    let .Some(claimed) = lease_tap<M>(tap) else { return false }
+    let (lease, sink) = move claimed
+    let ok = delivered(sink, move msg)
+    std.hot.box_restore(move lease, move sink)
+    ok
+}
+
+priv fn record<M: std.Portable + std.Storable>(
+    move tap: u64, move msg: M,
+) -> Result<actors4blood.Next<u64>, actors4blood.ActorError> {
     .Ok(if forward<M>(tap, move msg) { .Continue { state: tap } } else { .Stop })
 }
 
@@ -31,23 +52,22 @@ priv fn probe_spec<M: std.Portable + std.Storable>() -> actors4blood.ActorSpec<u
     actors4blood.ActorSpec.new("probe", no_tap, record<M>, { move _m => () })
 }
 
-priv fn run_probe<M: std.Portable + std.Storable>(a: actors4blood.Activation) -> actors4blood.Outcome { a.run(probe_spec<M>()) }
+priv fn run_probe<M: std.Portable + std.Storable>(a: actors4blood.Activation) -> actors4blood.Outcome {
+    a.run(probe_spec<M>())
+}
 
 pub fn Probe.enlist<M: std.Portable + std.Storable>(mut r: actors4blood.Roster) -> () { r.add("probe", run_probe<M>) }
 
 priv fn free_tap<M: std.Portable + std.Storable>(tap: u64) -> () {
-    if std.hot.try_box_into_inner<std.sync.Sink<M>>(tap) is .Some(sink) { std.sync.Sink.release(move sink) }
+    let .Some(claimed) = lease_tap<M>(tap) else { return }
+    let (lease, sink) = move claimed
+    std.hot.box_retire(move lease)
+    std.sync.Sink.release(move sink)
 }
 
-priv fn kept<M: std.Portable + std.Storable>(move held: Option<M>) -> Vec<M> {
-    match move held {
-        .Some(msg) => [msg],
-        .None => [],
-    }
-}
-
-priv fn start<M: std.Portable + std.Storable>(mut sys: actors4blood.System, tap: u64, move inbox: std.sync.Channel<M>) -> Result<Probe<M>, TestkitError>
-    needs { actors4blood.EventSink } {
+priv fn start<M: std.Portable + std.Storable>(
+    mut sys: actors4blood.System, tap: u64, move inbox: std.sync.Channel<M>,
+) -> Result<Probe<M>, TestkitError> needs { actors4blood.EventSink } {
     match try actors4blood.System.spawn_with(mut sys, probe_spec<M>(), tap) {
         .Ok(target) => .Ok(Probe { target, tap, inbox, held: Option.None<M> }),
         .Err(_) => {
@@ -61,7 +81,7 @@ priv fn start<M: std.Portable + std.Storable>(mut sys: actors4blood.System, tap:
 pub fn Probe.spawn<M: std.Portable + std.Storable>(mut sys: actors4blood.System) -> Result<Probe<M>, TestkitError>
     needs { actors4blood.EventSink } {
     let inbox = std.sync.Channel.unbounded<M>()
-    match std.hot.try_box_new<std.sync.Sink<M>>(inbox.sink()) {
+    match std.hot.try_box_new_shared<std.sync.Sink<M>>(inbox.sink()) {
         .Ok(tap) => start(mut sys, tap, move inbox),
         .Err(sink) => {
             std.sync.Sink.release(move sink)
@@ -104,7 +124,10 @@ pub fn Probe.close<M: std.Portable + std.Storable>(move p: Probe<M>) -> Result<V
     let Probe { target: _, tap, inbox, held } = move p
     free_tap<M>(tap)
     std.sync.Channel.close(inbox)
-    let unread = kept(move held)
+    let unread: Vec<M> = match move held {
+        .Some(msg) => [msg],
+        .None => [],
+    }
     inbox.drain(mut unread)
     std.sync.Channel.release(move inbox)
     .Ok(unread)

@@ -675,10 +675,41 @@ priv fn counted_ready(mut sys: System) -> (Option<u64>, Option<u64>) needs { Eve
     }
 }
 
+priv fn no_hop() -> Result<Ref<u64>, ActorError> { .Err(ActorError { reason: "no target" }) }
+
+priv fn hop(move target: Ref<u64>, move n: u64) -> Result<Next<Ref<u64>>, ActorError> {
+    let _ = Ref.try_tell(target, n)
+    .Ok(.Continue { state: target })
+}
+
+priv fn hop_spec() -> ActorSpec<Ref<u64>, u64> { ActorSpec.new("relay", no_hop, hop, { move _n => () }) }
+
+priv fn on_hop(a: Activation) -> Outcome { a.run(hop_spec()) }
+
+priv fn cast_hop(mut r: Roster) -> () {
+    r.add("probe", on_spec)
+    r.add("relay", on_hop)
+}
+
+priv fn hopped_ready(mut sys: System) -> Option<u64> needs { EventSink } {
+    match try System.spawn(mut sys, spec()) {
+        .Ok(sink) => match try System.spawn_with(mut sys, hop_spec(), sink) {
+            .Ok(r) => {
+                let _ = Ref.try_tell(r, 1)
+                System.run_ready(mut sys)
+            },
+            .Err(_) => .None,
+        },
+        .Err(_) => .None,
+    }
+}
+
 test "contract SYS-6: run_ready handles the queued messages with inline tasks and gives None with real workers" {
     provide { std.tasks.Tasks.Deterministic, EventSink.Discard } {
         let (counts, _) = System.run(SystemConfig.standard(1, 1), cast) { mut sys => counted_ready(mut sys) }?
         assert counts == (.Some(2), .Some(0))
+        let (hopped, _) = System.run(SystemConfig.standard(1, 1), cast_hop) { mut sys => hopped_ready(mut sys) }?
+        assert hopped == .Some(2)
     }
     provide { std.tasks.PoolTasks, EventSink.Discard } {
         let (ready, _) = System.run(SystemConfig.standard(1, 1), cast) { mut sys => System.run_ready(mut sys) }?

@@ -25,7 +25,7 @@ priv fn unread_after_close() -> Result<Vec<u64>, TestkitError> needs { std.tasks
             .Ok(p) => {
                 let _ = send_all(p, [1, 2, 3])
                 let _ = run_until_idle(mut sys)
-                let _ = expected(mut p, 1)
+                let _ = try expected(mut p, 1)
                 Probe.close(move p)
             },
             .Err(e) => Result.Err(e),
@@ -40,8 +40,8 @@ priv fn send_all(p: Probe<u64>, values: Vec<u64>) -> bool {
     values.all({ v => actors4blood.Ref.try_tell(Probe.target(p), v).is_ok() })
 }
 
-priv fn expected(mut p: Probe<u64>, count: u64) -> Vec<u64> needs { std.tasks.Tasks } {
-    [Probe.expect(mut p, 10).ok() ?? 0 for _ in 0..count]
+priv fn expected(mut p: Probe<u64>, count: u64) -> Vec<u64> needs { std.tasks.Tasks } fails { TestkitError } {
+    [Probe.expect(mut p, 10)? for _ in 0..count]
 }
 
 priv fn spawns_and_targets(mut sys: actors4blood.System, mut p: Probe<u64>) -> bool {
@@ -49,7 +49,7 @@ priv fn spawns_and_targets(mut sys: actors4blood.System, mut p: Probe<u64>) -> b
 }
 
 priv fn reads_in_order(mut sys: actors4blood.System, mut p: Probe<u64>) -> bool needs { std.tasks.Tasks } {
-    send_all(p, [1, 2, 3]) && run_until_idle(mut sys) is .Ok(_) && expected(mut p, 3) == [1, 2, 3]
+    send_all(p, [1, 2, 3]) && run_until_idle(mut sys) is .Ok(_) && (try expected(mut p, 3)) == .Ok([1, 2, 3])
 }
 
 priv fn times_out(mut sys: actors4blood.System, mut p: Probe<u64>) -> bool needs { std.tasks.Tasks } {
@@ -57,7 +57,7 @@ priv fn times_out(mut sys: actors4blood.System, mut p: Probe<u64>) -> bool needs
 }
 
 priv fn closes_with_unread(mut sys: actors4blood.System, mut p: Probe<u64>) -> bool needs { std.tasks.Tasks } {
-    send_all(p, [1, 2, 3]) && run_until_idle(mut sys) is .Ok(_) && expected(mut p, 1) == [1]
+    send_all(p, [1, 2, 3]) && run_until_idle(mut sys) is .Ok(_) && (try expected(mut p, 1)) == .Ok([1])
 }
 
 priv fn idle_reports(mut sys: actors4blood.System, mut p: Probe<u64>) -> bool needs { std.tasks.Tasks } {
@@ -70,7 +70,7 @@ priv fn silent_then_unexpected(mut sys: actors4blood.System, mut p: Probe<u64>) 
     Probe.expect_silence(mut p, 10) is .Ok(_) &&
         send_all(p, [7, 8]) && run_until_idle(mut sys) is .Ok(_) &&
         Probe.expect_silence(mut p, 10) is .Err(.Unexpected) &&
-        expected(mut p, 2) == [7, 8]
+        (try expected(mut p, 2)) == .Ok([7, 8])
 }
 
 priv fn on_init() -> Result<u64, actors4blood.ActorError> { .Ok(0) }

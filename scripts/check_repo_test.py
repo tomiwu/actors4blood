@@ -43,6 +43,20 @@ class BloodRulesTest(unittest.TestCase):
     def test_a_wrong_namespace_fails(self):
         self.assertTrue(c.check_blood("a/src/a.blood", "namespace y\n", "x"))
 
+    def test_a_busy_probe_box_must_not_share_the_invalid_path(self):
+        path = "packages/actors4blood-testkit/src/probe.blood"
+        busy = "namespace actors4blood_testkit\nfn f() { match x { .Busy | .Invalid => false } }\n"
+        retry = "namespace actors4blood_testkit\nfn f() { match x { .Busy => { }, .Invalid => false } }\n"
+        self.assertTrue(c.check_blood(path, busy, "actors4blood_testkit"))
+        self.assertEqual(c.check_blood(path, retry, "actors4blood_testkit"), [])
+
+    def test_a_probe_box_must_be_shared(self):
+        path = "packages/actors4blood-testkit/src/probe.blood"
+        local = "namespace actors4blood_testkit\nfn f() { let _ = std.hot.try_box_new<u64>(1) }\n"
+        shared = "namespace actors4blood_testkit\nfn f() { let _ = std.hot.try_box_new_shared<u64>(1) }\n"
+        self.assertTrue(c.check_blood(path, local, "actors4blood_testkit"))
+        self.assertEqual(c.check_blood(path, shared, "actors4blood_testkit"), [])
+
     def test_the_package_of_a_file_is_the_nearest_manifest(self):
         manifests = {"a/": 'Package { name: "outer" }', "a/b/": 'Package {\n    name: "inner"\n}'}
         self.assertEqual(c.package_of("a/b/src/x.blood", manifests), "inner")
