@@ -1,77 +1,133 @@
 namespace actors4blood_streams
 
-priv struct Pump<T: std.Storable> {
-    rest: Vec<T>,
-    sink: actors4blood.Ref<Downstream<T>>,
+priv struct Pump<A: std.Storable, B: std.Storable, S: std.Storable> {
+    rest: Vec<A>,
+    held: Option<B>,
+    sink: actors4blood.Ref<Downstream<B>>,
+    stage: S,
     credit: u64,
+    failed: bool,
 }
 
 priv fn buffer_places(config: StreamConfig) -> u64 { config.capacity + 1 }
 
-priv fn pump_of<T: std.Storable>(move source: Source<T>, sink: actors4blood.Ref<Downstream<T>>) -> Pump<T> {
+priv fn pump_of<A: std.Storable, B: std.Storable, S: Stage<A, B> + std.Storable>(
+    move source: Source<A>, sink: actors4blood.Ref<Downstream<B>>, move stage: S,
+) -> Pump<A, B, S> {
     let Source { items } = move source
     items.reverse()
-    Pump { rest: items, sink, credit: 0 }
+    Pump { rest: items, held: .None, sink, stage, credit: 0, failed: false }
 }
 
-priv fn take_back<T: std.Storable>(mut p: Pump<T>, move sent: Result<(), actors4blood.Rejected<Downstream<T>>>) -> () {
+priv fn drained<A: std.Storable, B: std.Storable, S: std.Storable>(p: Pump<A, B, S>) -> bool {
+    p.rest.is_empty() && p.held.is_none()
+}
+
+priv fn take_back<A: std.Storable, B: std.Storable, S: std.Storable>(
+    mut p: Pump<A, B, S>, move sent: Result<(), actors4blood.Rejected<Downstream<B>>>,
+) -> () {
     let .Err(rejected) = move sent else { return }
     let actors4blood.Rejected { msg, reason: _ } = move rejected
-    if move msg is .Element { value } { p.rest.push(move value) }
+    if move msg is .Element { value } { p.held = .Some(move value) }
 }
 
-priv fn advance<T: std.Storable>(mut p: Pump<T>) -> () {
-    let .Ok(value) = try p.rest.pop() else { return }
+priv fn send<A: std.Storable, B: std.Storable, S: std.Storable>(mut p: Pump<A, B, S>, move value: B) -> () {
     let sent = actors4blood.Ref.try_tell(p.sink, Downstream.Element { value })
     p.credit = if sent.is_ok() { p.credit - 1 } else { 0 }
     take_back(mut p, move sent)
 }
 
-priv fn emit<T: std.Storable>(mut p: Pump<T>) -> () {
-    while p.credit > 0 && !p.rest.is_empty() { advance(mut p) }
+priv fn stage_next<A: std.Storable, B: std.Storable, S: Stage<A, B> + std.Storable>(mut p: Pump<A, B, S>) -> () {
+    let .Ok(a) = try p.rest.pop() else { return }
+    match Stage.apply(p.stage, move a) {
+        .Emit { value } => send(mut p, move value),
+        .Skip => (),
+        .Fail => { p.failed = true },
+    }
 }
 
-priv fn conclude<T: std.Storable>(move p: Pump<T>) -> actors4blood.Next<Pump<T>> {
-    if actors4blood.Ref.try_tell(p.sink, Downstream.Complete).is_ok() { .Stop } else { .Continue { state: p } }
+priv fn advance<A: std.Storable, B: std.Storable, S: Stage<A, B> + std.Storable>(mut p: Pump<A, B, S>) -> () {
+    match std.mem.take(mut p.held) {
+        .Some(value) => send(mut p, move value),
+        .None => stage_next(mut p),
+    }
 }
 
-priv fn on_demand<T: std.Storable>(move p: Pump<T>, n: u64) -> actors4blood.Next<Pump<T>> {
+priv fn emit<A: std.Storable, B: std.Storable, S: Stage<A, B> + std.Storable>(mut p: Pump<A, B, S>) -> () {
+    while p.credit > 0 && !p.failed && !drained(p) { advance(mut p) }
+}
+
+priv fn release_one<A: std.Storable, B: std.Storable, S: Stage<A, B> + std.Storable>(mut p: Pump<A, B, S>) -> () {
+    let .Ok(a) = try p.rest.pop() else { return }
+    Stage.release(p.stage, move a)
+}
+
+priv fn release_rest<A: std.Storable, B: std.Storable, S: Stage<A, B> + std.Storable>(mut p: Pump<A, B, S>) -> () {
+    while !p.rest.is_empty() { release_one(mut p) }
+}
+
+priv fn conclude<A: std.Storable, B: std.Storable, S: std.Storable>(
+    move p: Pump<A, B, S>, move ending: Downstream<B>,
+) -> actors4blood.Next<Pump<A, B, S>> {
+    if actors4blood.Ref.try_tell(p.sink, move ending).is_ok() { .Stop } else { .Continue { state: p } }
+}
+
+priv fn settle<A: std.Storable, B: std.Storable, S: Stage<A, B> + std.Storable>(
+    move p: Pump<A, B, S>,
+) -> actors4blood.Next<Pump<A, B, S>> {
+    if p.failed {
+        release_rest(mut p)
+        conclude(move p, Downstream.Failed { error: .StageFailed })
+    } else if drained(p) {
+        conclude(move p, Downstream.Complete)
+    } else {
+        .Continue { state: p }
+    }
+}
+
+priv fn on_demand<A: std.Storable, B: std.Storable, S: Stage<A, B> + std.Storable>(
+    move p: Pump<A, B, S>, n: u64,
+) -> actors4blood.Next<Pump<A, B, S>> {
     p.credit = p.credit.saturating_add(n)
     emit(mut p)
-    if p.rest.is_empty() { conclude(move p) } else { .Continue { state: p } }
+    settle(move p)
 }
 
-priv fn pump_handle<T: std.Storable>(
-    move p: Pump<T>, move m: Upstream,
-) -> Result<actors4blood.Next<Pump<T>>, actors4blood.ActorError> {
+priv fn pump_handle<A: std.Storable, B: std.Storable, S: Stage<A, B> + std.Storable>(
+    move p: Pump<A, B, S>, move m: Upstream,
+) -> Result<actors4blood.Next<Pump<A, B, S>>, actors4blood.ActorError> {
     .Ok(match m {
         .Demand { n } => on_demand(move p, n),
         .Cancel => .Continue { state: p },
     })
 }
 
-priv fn no_pump<T: std.Storable>() -> Result<Pump<T>, actors4blood.ActorError> {
+priv fn no_pump<A: std.Storable, B: std.Storable, S: std.Storable>() -> Result<Pump<A, B, S>, actors4blood.ActorError> {
     .Err(actors4blood.ActorError { reason: "a pump gets its state from spawn_with" })
 }
 
-priv fn pump_spec<T: std.Portable + std.Storable>(
+priv fn pump_spec<A: std.Storable, B: std.Storable, S: Stage<A, B> + std.Portable + std.Storable>(
     move name: str, config: StreamConfig,
-) -> actors4blood.ActorSpec<Pump<T>, Upstream> {
-    let spec = actors4blood.ActorSpec.new(name, no_pump<T>, pump_handle<T>, { move _m => () })
+) -> actors4blood.ActorSpec<Pump<A, B, S>, Upstream> {
+    let spec = actors4blood.ActorSpec.new(name, no_pump<A, B, S>, pump_handle<A, B, S>, { move _m => () })
     spec.capacity = buffer_places(config)
     spec
 }
 
-priv fn run_pump<T: std.Portable + std.Storable>(a: actors4blood.Activation) -> actors4blood.Outcome {
-    a.run(pump_spec<T>("pump", StreamConfig.standard()))
+priv fn run_pump<A: std.Storable, B: std.Storable, S: Stage<A, B> + std.Portable + std.Storable>(
+    a: actors4blood.Activation,
+) -> actors4blood.Outcome {
+    a.run(pump_spec<A, B, S>("pump", StreamConfig.standard()))
 }
 
-priv fn enlist_pump<T: std.Portable + std.Storable>(mut r: actors4blood.Roster, name: str) -> () {
-    r.add("${name}.pump", run_pump<T>)
+priv fn enlist_pump<A: std.Storable, B: std.Storable, S: Stage<A, B> + std.Portable + std.Storable>(
+    mut r: actors4blood.Roster, name: str,
+) -> () {
+    r.add("${name}.pump", run_pump<A, B, S>)
 }
 
-priv fn spawn_pump<T: std.Portable + std.Storable>(
-    mut sys: actors4blood.System, name: str, move p: Pump<T>, config: StreamConfig,
+priv fn spawn_pump<A: std.Storable, B: std.Storable, S: Stage<A, B> + std.Portable + std.Storable>(
+    mut sys: actors4blood.System, name: str, move p: Pump<A, B, S>, config: StreamConfig,
 ) -> actors4blood.Ref<Upstream> needs { actors4blood.EventSink } fails { actors4blood.SystemError } {
-    actors4blood.System.spawn_with(mut sys, pump_spec<T>("${name}.pump", config), move p)?
+    actors4blood.System.spawn_with(mut sys, pump_spec<A, B, S>("${name}.pump", config), move p)?
 }

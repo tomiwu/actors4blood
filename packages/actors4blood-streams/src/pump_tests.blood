@@ -18,7 +18,7 @@ priv fn subscriber_spec(config: StreamConfig) -> actors4blood.ActorSpec<u64, Dow
 priv fn run_subscriber(a: actors4blood.Activation) -> actors4blood.Outcome { a.run(subscriber_spec(StreamConfig.standard())) }
 
 priv fn test_roster(mut r: actors4blood.Roster) -> () {
-    enlist_pump<u64>(mut r, "numbers")
+    enlist_pump<u64, u64, Identity>(mut r, "numbers")
     r.add("subscriber", run_subscriber)
 }
 
@@ -46,7 +46,7 @@ priv fn on_subscriber(config: StreamConfig, check: (mut actors4blood.System, act
 
 priv fn started(mut sys: actors4blood.System, sub: actors4blood.Ref<Downstream<u64>>, items: Vec<u64>, config: StreamConfig)
     -> Option<actors4blood.Ref<Upstream>> needs { actors4blood.EventSink } {
-    (try spawn_pump<u64>(mut sys, "numbers", pump_of(Source { items: items.clone() }, sub), config)).ok()
+    (try spawn_pump<u64, u64, Identity>(mut sys, "numbers", pump_of(Source { items: items.clone() }, sub, Identity { }), config)).ok()
 }
 
 priv fn grant(mut sys: actors4blood.System, pump: actors4blood.Ref<Upstream>, n: u64) -> bool {
@@ -63,8 +63,8 @@ priv fn with_pump(items: Vec<u64>, config: StreamConfig, check: (mut actors4bloo
     })
 }
 
-priv fn pump_with_credit(sub: actors4blood.Ref<Downstream<u64>>, move items: Vec<u64>, credit: u64) -> Pump<u64> {
-    let p = pump_of(Source { items }, sub)
+priv fn pump_with_credit(sub: actors4blood.Ref<Downstream<u64>>, move items: Vec<u64>, credit: u64) -> Pump<u64, u64, Identity> {
+    let p = pump_of(Source { items }, sub, Identity { })
     p.credit = credit
     p
 }
@@ -86,10 +86,10 @@ priv fn stays_in_buffer(mut sys: actors4blood.System, sub: actors4blood.Ref<Down
 priv fn refused_stays_with_pump(mut sys: actors4blood.System, sub: actors4blood.Ref<Downstream<u64>>, tape: u64) -> bool {
     let p = pump_with_credit(sub, [1, 2, 3, 4, 5, 6], 10)
     emit(mut p)
-    let held = p.rest == [6, 5, 4] && p.credit == 0
+    let held = p.held == .Some(4) && p.rest == [6, 5] && p.credit == 0
     p.credit = 1
     held && actors4blood.System.run_ready(mut sys) is .Some(_) && tape_is(tape, elements([1, 2, 3])) &&
-        { emit(mut p); p.rest == [6, 5] } && actors4blood.System.run_ready(mut sys) is .Some(_) &&
+        { emit(mut p); p.held.is_none() && p.rest == [6, 5] } && actors4blood.System.run_ready(mut sys) is .Some(_) &&
         tape_is(tape, elements([1, 2, 3, 4]))
 }
 
@@ -111,7 +111,7 @@ test "a source without elements completes at the first demand and stops the pump
     }
 }
 
-priv fn retry_complete(mut sys: actors4blood.System, move state: Pump<u64>, tape: u64) -> bool {
+priv fn retry_complete(mut sys: actors4blood.System, move state: Pump<u64, u64, Identity>, tape: u64) -> bool {
     actors4blood.System.run_ready(mut sys) is .Some(_) && tape_is(tape, elements([1, 2])) &&
         on_demand(move state, 1) is .Stop && actors4blood.System.run_ready(mut sys) is .Some(_) &&
         tape_is(tape, [Downstream.Element { value: 1 }, Downstream.Element { value: 2 }, Downstream.Complete])

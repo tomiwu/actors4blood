@@ -653,7 +653,7 @@ Decisions for Blood 0.0.30:
 - A cancel token is a `std.hot` box (ADR 0010). `Running.cancel` sets it, and the sink actor reads it before each element. A message in the mailbox cannot overtake the elements that are already in the buffer, and the token can.
 
 ```blood
-pub enum StreamError { ZeroCapacity, SpawnFailed, Timeout }
+pub enum StreamError { ZeroCapacity, SpawnFailed, Timeout, StageFailed }
 
 pub enum Upstream { Demand { n: u64 }, Cancel }
 
@@ -666,6 +666,17 @@ pub struct StreamConfig { capacity: u64 }
 pub struct Source<T> { items: Vec<T> }
 
 pub enum Flow<A, B> { Map { step: fn(move A) -> B }, FilterMap { step: fn(move A) -> Option<B> } }
+
+pub enum Step<B> { Emit { value: B }, Skip, Fail }
+
+pub trait Stage<A, B> {
+    fn apply(s: Self, move a: A) -> Step<B> from { a }
+    fn release(s: Self, move a: A) -> ()
+}
+
+pub struct Identity { }
+
+impl<T: std.Portable + std.Storable> Stage<T, T> for Identity
 
 pub struct Sink<T> { each: fn(move T) -> (), release: fn(move T) -> () }
 
@@ -703,13 +714,16 @@ pub fn version() -> str
 
 | Item | Purpose | Preconditions and postconditions | Ownership |
 |---|---|---|---|
-| `StreamError` | `ZeroCapacity`: the capacity is 0. `SpawnFailed`: the system refused a stage, for example because the roster has no `Stream.enlist` for the name. `Timeout`: a stage did not answer in time. | None. | Copy. |
+| `StreamError` | `ZeroCapacity`: the capacity is 0. `SpawnFailed`: the system refused a stage, for example because the roster has no `Stream.enlist` for the name. `Timeout`: a stage did not answer in time. `StageFailed`: a step of a `Stage` returned `Fail`. | None. | Copy. |
 | `Upstream` | The messages that the pump gets. `Demand { n }` grants `n` more elements. `Cancel` tells the pump to release what it holds. | `n` is at least 1. | Copy. |
 | `Downstream<T>` | The messages that the sink actor gets. `Complete`: the source has ended. `Cancelled`: the pump has released its elements after a cancel. `Failed`: a stage failed. Each of the last three ends the stream. | Exactly one ending message comes, and it comes last. | Moves the element. |
 | `DEFAULT_STREAM_CAPACITY` | The capacity of a buffer when the caller does not change it. | Value 16. | Constant. |
 | `StreamConfig` | The settings of one run. `capacity` is the size of the buffer in elements. | `capacity` is at least 1 (**STR-2**). | Copy. |
 | `Source<T>` | The owned elements that the pump sends, in order. | None. | Owns the elements. `Stream.run` takes it by move. |
 | `Flow<A, B>` | One step between the source and the sink. `Map` turns each element into a new one. `FilterMap` turns it into `Some(new)` or into `None`. | `step` captures nothing. | The step consumes each element. |
+| `Step<B>` | The result of one step of a stage. `Emit` gives the next element. `Skip` drops the element (a filter). `Fail` is the declared error of the step. | None. | Moves the element. |
+| `Stage<A, B>` | One step between the source and the sink, as a trait. The pump holds a value of the implementing type. `apply` handles one element. `release` takes each element that the pump does not hand to `apply` after a `Fail`. | A stage is a map (`Emit` with a new element), a filter (`Emit` or `Skip`) or a map with a declared error (`Emit` or `Fail`). The implementing type is `std.Portable + std.Storable` and holds no `fn`. `apply` and `release` are pure and do not block. | Both consume the element. |
+| `Identity` | The stage that passes each element unchanged. | None. | Moves each element through. |
 | `Sink<T>` | The end of the stream. `each` handles one element. `release` takes each element that the stream does not deliver. | `each` and `release` capture nothing. They must not block (coding standard 23). | The functions consume the elements. |
 | `StreamReport` | The count of the elements at the end. `total` is the number of elements of the source. | `total = delivered + filtered + released` (**STR-8**). | Copy. |
 | `NotStarted<A, B>` | A run that did not start. It returns the source and the sink with the reason. | The source and the sink are the values that the caller gave. | Returns the ownership. |
@@ -736,7 +750,10 @@ pub fn version() -> str
 - **STR-11** `Running.cancel` after the stream has completed returns the report of the completion. It releases nothing.
 - **STR-12** `Running.wait` returns `Pending { running }` when `timeout_ms` ends before the stream ends. The handle is never lost.
 - **STR-13** `Flow.identity` passes each element unchanged.
-- Open item (ADR 0013): `std.Storable` refuses a `fn`, so an actor state cannot hold a `Flow` or a `Sink`. The pump of #36 moves elements of one type without a flow. #37 and #38 need an ADR for the storage of the step functions before they change the pump.
+- **STR-14** A stage changes the elements and keeps the source order. `Emit` sends the new element to the sink actor in the place of the old one. `Skip` sends nothing, and the element counts as `filtered`.
+- **STR-15** A stage keeps the demand protocol (`CreditFitsBuffer`). Each `Emit` uses one unit of demand. A `Skip` uses none. The pump handles an element only when it holds demand, so the elements that it has not handled stay in the source. Back-pressure of the sink actor therefore reaches the source through the stage. A refused `Emit` stays with the pump and goes out first at the next demand (STR-6).
+- **STR-16** A `Fail` stops the stream and reports it (ADR 0014). The pump handles no more elements, passes each element that it has not handled to `Stage.release` in source order, sends `Failed { error: StageFailed }` as the ending message, and stops. The elements before the failing one reach the sink first. The step consumed the failing element, and the report counts it as released (STR-8). The pump never skips an element after a `Fail`.
+- Open item (ADR 0014): `std.Storable` refuses a `fn`, so the pump holds a `Stage` value and not a `Flow`. `Stream.run` (#38) must take a `Stage` in the place of the `Flow`. `Flow` and `Sink` stay in the signatures until #38.
 - A stage handler does not block. The pump and the sink actor send with `Ref.try_tell`, and they never wait (coding standard 23).
 - The events of the core (`Enqueued`, `Rejected`, `DeadLetter`, `Stopped`) describe the two actors of a stream. Streams add no event type.
 - Limits: a stream has one flow (see the decisions above), and the pump holds the whole `Source` in memory. A lazy source, for example a socket, is a later `Source` variant through the same `Upstream` and `Downstream` protocol.

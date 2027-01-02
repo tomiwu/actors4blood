@@ -1,0 +1,17 @@
+namespace actors4blood_streams
+
+@derive(Eq, Show)
+pub enum Step<B> { Emit { value: B }, Skip, Fail }
+
+pub trait Stage<A, B> {
+    fn apply(s: Self, move a: A) -> Step<B> from { a }
+    fn release(s: Self, move a: A) -> ()
+}
+
+@derive(Copy, Eq, Show)
+pub struct Identity { }
+
+impl<T: std.Portable + std.Storable> Stage<T, T> for Identity {
+    fn apply(s: Identity, move a: T) -> Step<T> { .Emit { value: a } }
+    fn release(s: Identity, move a: T) -> () { }
+}
