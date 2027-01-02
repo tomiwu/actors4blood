@@ -636,6 +636,105 @@ check(
   }
 }
 
+{
+  const { stripTypeScriptTypes } = await import("node:module");
+  const source = readFileSync(join(import.meta.dirname, "main.mts"), "utf8");
+  const extract = (name: string): string => {
+    const re = new RegExp("(?:async )?function " + name + "\\(");
+    const m = re.exec(source);
+    if (!m) return "";
+    const end = source.indexOf("\n}\n", m.index);
+    return source.slice(m.index, end + 3);
+  };
+  const policy: Record<string, any> = await import("./loop-policy.mts");
+  const required = ["check", "lint", "test", "build", "crap", "bench", "consumers", "model"];
+  const url = "https://github.com/tomiwu/actors4blood/pull/32";
+
+  const scenario = (jobs: { name: string; status: string; conclusion: string | null }[], inWaiting: boolean, mergeState = "BLOCKED") => {
+    const waiting = new Set<number>(inWaiting ? [11] : []);
+    const failed = new Set<number>();
+    let updates = 0;
+    const deps: Record<string, any> = {
+      ...policy,
+      waiting,
+      failed,
+      BASE_BRANCH: "main",
+      AUTO_MERGE: true,
+      REQUIRED_CI_JOBS: required,
+      console: { log() {} },
+      sh: () => JSON.stringify([{ url, headRefName: "sandcastle/issue-11-1798867677573" }]),
+      spawnSync: () => { updates++; return { status: 0, stdout: "", stderr: "" }; },
+      prIsMerged: () => false,
+      prHeadSha: () => "current-head",
+      jobsAt: () => jobs,
+      prMergeState: () => mergeState,
+      ciState: () => "pending",
+      finishGreenPr: () => "waiting",
+    };
+    const code = ["failedRequiredJobsAt", "refreshWaitingPrs"].map(extract).join("\n");
+    const names = Object.keys(deps);
+    const run = new Function(...names, stripTypeScriptTypes(code) + "\nreturn refreshWaitingPrs;")(...names.map((n) => deps[n]));
+    run();
+    return { waiting: waiting.has(11), updates };
+  };
+  const failedBench = [
+    { name: "bench", status: "completed", conclusion: "failure" },
+    { name: "crap", status: "in_progress", conclusion: null },
+  ];
+  const before = scenario(failedBench, true);
+  check("failed PR: waiting PR with a failed required check goes to the fixer", !before.waiting);
+  const behind = scenario(failedBench, false, "BEHIND");
+  check(
+    "failed PR: behind PR with a failed required check does not enter the waiting set",
+    !behind.waiting && behind.updates === 0,
+    JSON.stringify(behind),
+  );
+  const pending = scenario([{ name: "bench", status: "in_progress", conclusion: null }], true);
+  check("failed PR: pending PR stays in the waiting set", pending.waiting);
+  const optional = scenario([{ name: "optional", status: "completed", conclusion: "failure" }], true);
+  check("failed PR: failure of a non-required job does not release the PR", optional.waiting);
+
+  // Run the actual fixer loop with fake CI and fake agents.
+  const fix = async (initialFailures: number) => {
+    let fixes = 0;
+    const deps: Record<string, any> = {
+      ...policy,
+      PROJECT: "actors4blood",
+      MAX_FIX_ATTEMPTS: 3,
+      BASE_BRANCH: "main",
+      console: { log() {} },
+      refreshPr: async () => true,
+      waitCi: async () => fixes >= initialFailures,
+      ciBlockerAnnotation: () => undefined,
+      giveUp: async () => {},
+      sh: () => "",
+      spawnSync: () => ({ status: 0 }),
+      sandcastle: { createSandbox: async () => ({ close: async () => {} }) },
+      podman: () => ({}),
+      process: { env: {} },
+      hooks: {},
+      runPhase: async () => { fixes++; },
+      redact: (s: string) => s,
+      failedCiLog: () => "",
+      ciFixCount: () => 0,
+      saveCiFixCount: () => {},
+    };
+    const names = Object.keys(deps);
+    const run = new Function(...names, stripTypeScriptTypes(extract("waitCiWithFixes")) + "\nreturn waitCiWithFixes;")(...names.map((n) => deps[n]));
+    const ok = await run(url, "sandcastle/issue-11-1798867677573", 11);
+    return { ok, fixes };
+  };
+  const exhausted = await fix(10);
+  check("failed PR: fixer stops after three tries", !exhausted.ok && exhausted.fixes === 3, JSON.stringify(exhausted));
+
+  const waitingPolicy = source.includes("i.labels.some((l) => l.name === \"loop-failed\")");
+  check("failed PR: loop-failed label keeps the issue stopped after a restart", waitingPolicy);
+  check(
+    "failed PR: CI wait also checks failed required jobs on the current head",
+    extract("waitCi").includes("failedRequiredJobsAt("),
+  );
+}
+
 const t0 = Date.now();
 await sleepUntil(t0 + 120, 20);
 check("sleepUntil: wall-clock deadline reached", Date.now() - t0 >= 120);

@@ -59,6 +59,7 @@ import {
   cached,
   classifyAgentRun,
   chooseResumeBranch,
+  failedRequiredJobs,
   isRetryableCommand,
   issueBranchTime,
   retrySync,
@@ -751,7 +752,7 @@ function nextIssue(merged: Set<number>): Issue | undefined {
     if (unblocked && i.labels.some((l) => l.name === "blocked")) {
       spawnSync("gh", ["issue", "edit", String(i.number), "--remove-label", "blocked"], { encoding: "utf8" });
     }
-    return unblocked;
+    return unblocked && !i.labels.some((l) => l.name === "loop-failed");
   });
   // Highest priority first, then lowest number. The loop reads the labels again before each iteration.
   ready.sort((a, b) => priority(a) - priority(b) || a.number - b.number);
@@ -862,6 +863,19 @@ function ciState(url: string): "none" | "pending" | "success" | "failure" {
 async function waitCi(url: string): Promise<boolean> {
   for (let i = 0; i < 120; i++) {
     const st = ciState(url);
+    const bad = failedRequiredJobsAt(prHeadSha(url));
+    if (bad.length) {
+      // Wait until the CI run ends, so that the fixer gets the complete log.
+      if (st === "pending") {
+        const jobs = jobsAt(prHeadSha(url));
+        if (jobs.some((j) => j.status !== "completed")) {
+          await sleepUntil(Date.now() + 15_000);
+          continue;
+        }
+      }
+      console.log("Required checks failed for " + url + ": " + bad.join(", ") + ".");
+      return false;
+    }
     if (st === "success") return true;
     if (st === "failure") return false;
     await sleepUntil(Date.now() + 15_000);
@@ -1034,6 +1048,12 @@ function shaGreen(sha: string): boolean {
     return false;
   }
   return true;
+}
+
+// Required jobs that failed on this exact commit.
+function failedRequiredJobsAt(sha: string): string[] {
+  if (!sha) return [];
+  return failedRequiredJobs(jobsAt(sha), REQUIRED_CI_JOBS);
 }
 
 function requiredJobsGreen(url: string): boolean {
@@ -1293,6 +1313,22 @@ function refreshWaitingPrs(): void {
       waiting.delete(n);
       continue;
     }
+    if (failed.has(n)) {
+      waiting.delete(n);
+      continue;
+    }
+    // A failed required check on the current head must go to the fixer.
+    let bad: string[] = [];
+    try {
+      bad = failedRequiredJobsAt(prHeadSha(p.url));
+    } catch (e) {
+      console.log("Cannot read the required checks of " + p.url + ": " + String(e));
+    }
+    if (bad.length) {
+      console.log("Required checks failed for " + p.url + " (#" + n + "): " + bad.join(", ") + ". Resume this PR for the fixer.");
+      waiting.delete(n);
+      continue;
+    }
     const st = prMergeState(p.url);
     if (st === "BEHIND") {
       console.log(`Updating behind PR ${p.url} (#${n}) from ${BASE_BRANCH}.`);
@@ -1326,13 +1362,36 @@ function ciBlockerAnnotation(url: string): string | undefined {
   return undefined;
 }
 
+// Keep the number of CI fixer tries when the loop restarts.
+function ciFixFile(): string {
+  return STATUS_FILE + ".ci-fixes.json";
+}
+function readCiFixCounts(): Record<string, number> {
+  try {
+    return JSON.parse(readFileSync(ciFixFile(), "utf8")) as Record<string, number>;
+  } catch (e) {
+    if ((e as { code?: string }).code === "ENOENT") return {};
+    throw e;
+  }
+}
+function ciFixCount(url: string): number {
+  return readCiFixCounts()[url] ?? 0;
+}
+function saveCiFixCount(url: string, count: number): void {
+  const counts = readCiFixCounts();
+  if (count > 0) counts[url] = count;
+  else delete counts[url];
+  mkdirSync(STATUS_FILE.slice(0, STATUS_FILE.lastIndexOf("/")) || ".", { recursive: true });
+  writeFileSync(ciFixFile(), JSON.stringify(counts, null, 2) + "\n");
+}
+
 async function waitCiWithFixes(
   url: string,
   branch: string,
   issueNumber: number,
 ): Promise<boolean> {
   const args = { PROJECT, ISSUE: String(issueNumber), BRANCH: branch };
-  for (let attempt = 0; attempt <= MAX_FIX_ATTEMPTS; attempt++) {
+  for (let attempt = ciFixCount(url); attempt <= MAX_FIX_ATTEMPTS; attempt++) {
     // A PR with a conflict gets no CI run at all. Resolve it first.
     if (!(await refreshPr(url, branch, issueNumber))) return false;
     if (await waitCi(url)) return true;
@@ -1344,6 +1403,7 @@ async function waitCiWithFixes(
     }
     if (attempt === MAX_FIX_ATTEMPTS) break;
     console.log(`CI failed for ${url}. Fixer attempt ${attempt + 1}.`);
+    saveCiFixCount(url, attempt + 1);
     sh("git", ["fetch", "origin", branch]);
     spawnSync("git", ["branch", "-f", branch, `origin/${branch}`]);
     const fixBox = await sandcastle.createSandbox({
@@ -1369,7 +1429,13 @@ async function waitCiWithFixes(
 
 async function giveUp(issueNumber: number, text: string, pr?: string) {
   failed.add(issueNumber);
-  spawnSync("gh", ["issue", "edit", String(issueNumber), "--add-label", "loop-failed"], { encoding: "utf8" });
+  waiting.delete(issueNumber);
+  try {
+    sh("gh", ["issue", "edit", String(issueNumber), "--add-label", "loop-failed"]);
+    if (pr) saveCiFixCount(pr, 0);
+  } catch (e) {
+    console.log("Cannot add the loop-failed label to #" + issueNumber + ": " + String(e));
+  }
   if (pr) {
     spawnSync("gh", ["pr", "edit", pr, "--add-label", "needs-validation"], {
       stdio: "inherit",

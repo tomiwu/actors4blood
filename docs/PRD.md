@@ -126,6 +126,8 @@ GATE=github. GitHub Actions runs the jobs, and branch protection on main require
 
 - The required loop tests start the real loop entry point in dry-run mode with fake commands. If the loop crashes at startup, it sends the event `loop_crashed`.
 
+- If a required check fails on the current head of an open PR, the loop removes the PR from the waiting set and runs the CI fixer, up to 3 tries. After the third try, the issue gets the `loop-failed` label. The loop skips that issue until the owner removes the label.
+
 ## 5. Limits
 
 - Blood 0.0.x is pre-alpha. The API can change between releases.
