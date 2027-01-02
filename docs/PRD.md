@@ -16,6 +16,7 @@ The library is the base for a later rewrite of a streaming server from Scala wit
 | v0.2 | Streams, network adapters (TCP, UDP), agents, Actor derive |
 | v0.3 | Persistent derive, persistence (event sourcing, file and SQLite backends), snapshots, audit |
 | v0.4 | Telemetry (OpenTelemetry, OTLP export) |
+| v0.5 | Streams graphs: chains of fused stages, async boundaries, lazy sources, actor sources and sinks with back pressure, kill switch, overflow with counted drops, graph junctions with fan-in and fan-out |
 
 ## 3. Packages (Q20)
 
@@ -31,7 +32,7 @@ A local test on Blood 0.0.30 proved this form with a `file://` repository.
 |---|---|
 | packages/actors4blood (core) | v0.1 |
 | packages/actors4blood-testkit | v0.1 |
-| packages/actors4blood-streams | v0.2 |
+| packages/actors4blood-streams | v0.2, extended in v0.5 |
 | packages/actors4blood-net | v0.2 |
 | packages/actors4blood-agents | v0.2 |
 | packages/actors4blood-persistence | v0.3 |
@@ -87,6 +88,32 @@ A local test on Blood 0.0.30 proved this form with a `file://` repository.
 | #48 Design: v0.4 contracts for telemetry | #47 |
 | #49 Telemetry: EventSink layer | #48 |
 | #50 Telemetry: OTLP export | #49 |
+
+## 3b. v0.5 streams (decisions of 2 January 2027)
+
+v0.5 extends `packages/actors4blood-streams`. It comes after v0.4. The first v0.5 issue is blocked by #50.
+
+Scope:
+
+- Fused chains of stages (`Then`). Stages fuse by default. An async boundary (`Async`) is explicit and adds one stage actor and one bounded buffer.
+- Lazy sources (`Pull`) that produce elements only on demand.
+- An actor sink and an actor source with back pressure (`AckRef`). This replaces the drop of `ToRef` when the target mailbox is full (STR-19).
+- A kill switch with `shutdown` (complete normally) and `abort` (cancel).
+- Overflow: back pressure, `dropNew` and `dropHead`. The report counts each dropped element. No drop is silent.
+- Graphs with fan-in and fan-out: `Broadcast`, `Balance`, `Merge`, `MergePreferred`, `Concat`, `Zip`/`ZipWith` and `Partition`. A graph builder with typed ports checks that every port is connected. v0.5 refuses cycles, because a cycle with bounded buffers can deadlock.
+- Benchmarks, including throughput against buffer size.
+- Later in v0.5: a replayable source from the journal. It depends on the v0.3 journal issues.
+
+| Decision | Choice |
+|---|---|
+| Scope | Full graphs with fan-in and fan-out. |
+| Fusing | Fuse by default. An async boundary is explicit. |
+| Overflow | Back pressure, plus `dropNew` and `dropHead`, with a count of dropped elements in the report. |
+| Persistence | A replayable source from the journal after v0.3. |
+| Milestone | A new v0.5 after v0.4. |
+| Module | Extend `actors4blood-streams`. |
+
+The order is contracts first, then the TLA+ model, then the modules. The v0.5 issues are listed in the v0.5 epic.
 
 ## 4. Decisions (veto allowed)
 
@@ -201,6 +228,7 @@ GATE=github. GitHub Actions runs the jobs, and branch protection on main require
 - v0.2: streams (Source, Flow, Sink, bounded buffers, cancellation), TCP and UDP adapters, agents that run and talk to each other, derive design, `@derive(actors4blood.Actor)`.
 - v0.3: `@derive(actors4blood.Persistent)`, JSON snapshots and schema migration, actor description for event data hooks, event-sourced persistence, file and SQLite backends, plugin interface, hash-chained journal, optional HMAC, restore after failure, audit log.
 - v0.4: telemetry events, OpenTelemetry and OTLP export.
+- v0.5: streams graphs, as section 3b describes.
 - Later: protobuf codec with `pkg/proto` and `bproto`.
 
 ## 9. Open items

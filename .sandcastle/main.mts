@@ -60,6 +60,7 @@ import {
   classifyAgentRun,
   chooseResumeBranch,
   failedRequiredJobs,
+  releaseStaleBranchWorktrees,
   isRetryableCommand,
   issueBranchTime,
   retrySync,
@@ -884,8 +885,8 @@ async function waitCi(url: string): Promise<boolean> {
 }
 // ---------------------------------------------------------------------------
 // Merge policy (owner standing merge permission):
-// - The loop squash-merges a PR when all 8 required checks are green
-//   (check, lint, test, build, crap, bench, consumers, model). It never uses an admin
+// - The loop squash-merges a PR when the required check `gate` is green.
+//   `gate` needs check, lint, test, build, crap, bench, consumers and model. It never uses an admin
 //   merge and never merges a red PR.
 // - If CI stays red after the fix attempts, the PR gets the label
 //   "needs-validation" and the loop posts ci_failed. The issue stays open and
@@ -1629,6 +1630,11 @@ async function mainLoop(): Promise<void> {
 
     let passed = false;
     let commits = 0;
+    // A crash can leave the branch checked out in a worktree under .sandcastle/worktrees.
+    // Remove that worktree when it is clean, so the resume does not stop with WorktreeError.
+    const stale = releaseStaleBranchWorktrees(sh("git", ["rev-parse", "--show-toplevel"]), branch);
+    for (const path of stale.removed) console.log("Removed the stale clean worktree " + path + " of " + branch + ".");
+
     const sandbox = await sandcastle.createSandbox({
       branch,
       baseBranch: `origin/${BASE_BRANCH}`,
