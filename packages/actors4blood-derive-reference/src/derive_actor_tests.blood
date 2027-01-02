@@ -76,8 +76,8 @@ priv fn told(r: actors4blood.Ref<Tally.Msg>, move msg: Tally.Msg) -> bool {
     match move actors4blood.Ref.tell<Tally.Msg>(r, move msg, 5000) {
         .Ok(_) => true,
         .Err(rejected) => {
-            let actors4blood.Rejected { msg, reason: _ } = move rejected
-            Tally.dead_letter(move msg)
+            let actors4blood.Rejected { msg: lost, reason: _ } = move rejected
+            Tally.dead_letter(move lost)
             false
         },
     }
@@ -97,6 +97,49 @@ priv fn on_tally() -> Option<(u64, u64)> needs { std.tasks.Tasks, actors4blood.E
     let run = try actors4blood.System.run(actors4blood.SystemConfig.standard(1, 1), tally_roster) { mut sys =>
         match try actors4blood.System.spawn(mut sys, Tally.spec("tally", tally_init, tally_handle)) {
             .Ok(r) => add_reset_get(r),
+            .Err(_) => Option.None,
+        }
+    }
+    match run { .Ok((found, _)) => found, .Err(_) => .None }
+}
+
+priv fn limit_init() -> Result<TallyState, actors4blood.ActorError> { .Ok(TallyState { count: 1 }) }
+
+priv fn limit_handle(move s: TallyState, move msg: Limit.Msg) -> Result<actors4blood.Next<TallyState>, actors4blood.ActorError> {
+    provide { Limit.Live } { Limit.handle(move s, move msg) }
+}
+
+priv fn limit_run(a: actors4blood.Activation) -> actors4blood.Outcome { a.run(Limit.spec("limit", limit_init, limit_handle)) }
+
+priv fn limit_roster(mut r: actors4blood.Roster) -> () { r.add("limit", limit_run) }
+
+priv fn stopped_tell(r: actors4blood.Ref<Limit.Msg>) -> bool {
+    match move actors4blood.Ref.try_tell<Limit.Msg>(r, Limit.Msg.Bounded { n: 1 }) {
+        .Ok(_) => false,
+        .Err(rejected) => {
+            let actors4blood.Rejected { msg, reason } = move rejected
+            Limit.dead_letter(move msg)
+            reason == .Stopped
+        },
+    }
+}
+
+priv fn wait_stopped(r: actors4blood.Ref<Limit.Msg>) -> bool {
+    let n: u64 = 0
+    while n < 10000 {
+        if stopped_tell(r) { return true }
+        n = n + 1
+    }
+    false
+}
+
+priv fn stopped_after_error() -> Option<bool> needs { std.tasks.Tasks, actors4blood.EventSink } {
+    let run = try actors4blood.System.run(actors4blood.SystemConfig.standard(1, 1), limit_roster) { mut sys =>
+        match try actors4blood.System.spawn(mut sys, Limit.spec("limit", limit_init, limit_handle)) {
+            .Ok(r) => {
+                let _ = actors4blood.Ref.tell<Limit.Msg>(r, Limit.Msg.Bounded { n: 20 }, 5000)
+                Option.Some(wait_stopped(r))
+            },
             .Err(_) => Option.None,
         }
     }
@@ -130,5 +173,11 @@ test "an enum error is mapped in the same way" {
 test "the generated spec runs an actor that adds, resets and answers" {
     provide { std.tasks.PoolTasks, actors4blood.EventSink.Discard } {
         assert on_tally() == .Some((5, 0))
+    }
+}
+
+test "a declared handler error stops the actor under the default supervision" {
+    provide { std.tasks.PoolTasks, actors4blood.EventSink.Discard } {
+        assert stopped_after_error() == .Some(true)
     }
 }

@@ -49,29 +49,27 @@ priv fn actor_shapes(ops: Vec<OpShape>) -> Option<Refusal> {
     faults.find_index({ f => f.is_some() }).and_then({ move i => faults[i].map({ move f => Refusal.Signature { op: ops[i].name.clone(), fault: f } }) })
 }
 
+priv fn state_text(fault: Fault) -> str {
+    match fault {
+        .NoState => "has no state parameter: the first parameter is the state",
+        .StateType => "has a state type that differs from the first operation",
+        _ => "takes the state by move or as a Reply: the state is read or mut",
+    }
+}
+
 priv fn fault_text(fault: Fault) -> str {
-    let faults = [Fault.NoState, .StateType, .BadState, .MutField, .NotUnit, .ReplyPlace]
-    let texts = [
-        "has no state parameter: the first parameter is the state",
-        "has a state type that differs from the first operation",
-        "takes the state by move or as a Reply: the state is read or mut",
-        "has a mut parameter after the state: only the state can be mut",
-        "returns a value: an operation returns ()",
-        "has a Reply that is not the last parameter, or a second Reply",
-    ]
-    texts[faults.find_index({ f => f == fault }) ?? 0].clone()
+    match fault {
+        .MutField => "has a mut parameter after the state: only the state can be mut",
+        .NotUnit => "returns a value: an operation returns ()",
+        .ReplyPlace => "has a Reply that is not the last parameter, or a second Reply",
+        _ => state_text(fault),
+    }
 }
 
 priv fn name_reason(refusal: Refusal) -> str {
     match refusal {
         .BadName { op } => "operation ${op} is not in lower snake case",
         .Reserved { op } => "operation ${op} has a name that the derive generates",
-        _ => other_reason(refusal),
-    }
-}
-
-priv fn other_reason(refusal: Refusal) -> str {
-    match refusal {
         .Missing { op } => "operation ${op} is required",
         .SameVariant { first, second, variant } => "operations ${first} and ${second} give the same variant ${variant}",
         _ => "",

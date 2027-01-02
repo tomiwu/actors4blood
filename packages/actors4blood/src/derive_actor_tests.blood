@@ -103,6 +103,11 @@ test "a target that is not a service is refused with a reason" {
     assert reason_of(.Other) == "Actor expects a service"
 }
 
+test "a variant name of a bad operation keeps the original name" {
+    assert variant_name(sig_op("Add", [sig_param("state", 1, .Inout)].to_vec(), Vec.new<std.meta.Def>())) == "Add"
+    assert variant_name(add_op()) == "Add"
+}
+
 test "a bad signature is refused with the reason of the operation" {
     assert reason_of(service([sig_op("ping", Vec.new<std.meta.ParamSig>(), Vec.new<std.meta.Def>())].to_vec())).starts_with("operation ping has no state")
     assert reason_of(service([add_op(), add_op()].to_vec())).contains("same variant")

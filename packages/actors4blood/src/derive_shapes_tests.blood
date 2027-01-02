@@ -49,6 +49,11 @@ test "a mut field, a result and a misplaced Reply are refused" {
 
 test "each refusal has a reason that names the operation" {
     assert Derive.reason(.Signature { op: "add", fault: .NoState }).starts_with("operation add has no state")
+    assert Derive.reason(.Signature { op: "add", fault: .StateType }).contains("state type")
+    assert Derive.reason(.Signature { op: "add", fault: .BadState }).contains("read or mut")
+    assert Derive.reason(.Signature { op: "add", fault: .MutField }).contains("mut parameter")
+    assert Derive.reason(.Signature { op: "add", fault: .NotUnit }).contains("returns ()")
+    assert Derive.reason(.Signature { op: "add", fault: .ReplyPlace }).contains("Reply")
     assert Derive.reason(.Reserved { op: "spec" }) == "operation spec has a name that the derive generates"
     assert Derive.reason(.SameVariant { first: "a1b", second: "a_1b", variant: "A1b" }).contains("a_1b")
     assert Derive.reason(.NoOps).contains("service") && Derive.reason(.BadName { op: "X" }).contains("snake")
