@@ -492,3 +492,16 @@ export function chooseResumeBranch(
     return local.sha !== remote.sha && isAncestor(local.sha, remote.sha) ? remote : local;
   return local ?? remote;
 }
+export function failedRequiredJobs(
+  jobs: { name: string; status: string; conclusion: string | null }[],
+  required: readonly string[],
+): string[] {
+  const bad = new Set(["failure", "timed_out", "cancelled", "action_required", "startup_failure"]);
+  return [
+    ...new Set(
+      jobs
+        .filter((j) => required.includes(j.name) && j.status === "completed" && bad.has(j.conclusion ?? ""))
+        .map((j) => j.name),
+    ),
+  ];
+}
