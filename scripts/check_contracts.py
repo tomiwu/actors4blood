@@ -19,8 +19,7 @@ TESTKIT_PENDING_CALLS = [
 ]
 PENDING_CALLS = {
     "packages/actors4blood-streams": {
-        "STR-2": ["Stream.run"], "STR-3": ["Stream.run"], "STR-4": ["Stream.run"], "STR-5": ["Stream.run"],
-        "STR-6": ["Stream.run"], "STR-7": ["Stream.run"], "STR-8": ["Running.wait"], "STR-9": ["Running.wait"],
+        "STR-2": ["Stream.run"], "STR-3": ["Stream.run"], "STR-8": ["Running.wait"], "STR-9": ["Running.wait"],
         "STR-10": ["Running.cancel"], "STR-11": ["Running.cancel"], "STR-12": ["Running.wait"],
     },
     "packages/actors4blood-net": {

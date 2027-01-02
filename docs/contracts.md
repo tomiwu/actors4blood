@@ -632,7 +632,8 @@ A protobuf codec (`pkg/proto`, `bproto`) is a later `impl Codec<M>` in its own p
 | `codec` | #9 |
 | testkit | #10 |
 | `bench` | #11 |
-| streams, net, agents | the v0.2 implementation issues of the epics #12, #13 and #14 |
+| streams | #36 (STR-4 to STR-7), #37, #38 |
+| net, agents | the v0.2 implementation issues of the epics #13 and #14 |
 
 ## 8. Changes after this issue
 
@@ -727,7 +728,7 @@ pub fn version() -> str
 - **STR-3** `Stream.run` refuses a name that `Stream.enlist<A, B>` did not add, and a name with other types, with `SpawnFailed`. The error holds the source and the sink. No actor runs.
 - **STR-4** Demand: the first demand is `capacity`. The sink actor grants one more unit for each element that it handled or released. The pump sends an element only when it holds demand, and each send uses one unit (`CreditFitsBuffer` in the model).
 - **STR-5** The buffer: the mailbox of the sink actor has the capacity `capacity + 1`. Granted demand and buffered elements are together at most `capacity`, so a send of an element never finds the mailbox full. The one extra place is for the ending message (`BoundedBuffer` in the model). The mailbox of the pump has the same size: each unit of demand is one message at most, and one place is for `Cancel`.
-- **STR-6** Back-pressure: when the mailbox refuses an element (`Rejected`), the element comes back to the pump. The pump does not retry it at once. It passes it to `Sink.release` and counts it in `released`. A refused element is never dropped.
+- **STR-6** Back-pressure: when the mailbox refuses an element (`Rejected`), the element comes back to the pump and stays there, first in the source order. The pump sets its demand to 0. It does not retry at once. It sends the element again after the next `Demand`. A refused element is never dropped (ADR 0013).
 - **STR-7** The sink handles the elements in source order (`DeliveredInOrder` in the model).
 - **STR-8** Every element of the source is counted once: `total = delivered + filtered + released`. A `FilterMap` that returns `None` counts the element as `filtered`. An element that a stopped stage did not handle goes to `dead_letter` of the stage (MBX-6), which calls `Sink.release`. The report computes `released` as `total - delivered - filtered`, so it counts these elements too (`NoLoss` in the model).
 - **STR-9** When the source has no more elements and the buffer is empty, the pump sends `Complete`. The sink actor then sends the report, and `Running.wait` returns `Done { report }` (`EndsEventually` in the model).
@@ -735,6 +736,7 @@ pub fn version() -> str
 - **STR-11** `Running.cancel` after the stream has completed returns the report of the completion. It releases nothing.
 - **STR-12** `Running.wait` returns `Pending { running }` when `timeout_ms` ends before the stream ends. The handle is never lost.
 - **STR-13** `Flow.identity` passes each element unchanged.
+- Open item (ADR 0013): `std.Storable` refuses a `fn`, so an actor state cannot hold a `Flow` or a `Sink`. The pump of #36 moves elements of one type without a flow. #37 and #38 need an ADR for the storage of the step functions before they change the pump.
 - A stage handler does not block. The pump and the sink actor send with `Ref.try_tell`, and they never wait (coding standard 23).
 - The events of the core (`Enqueued`, `Rejected`, `DeadLetter`, `Stopped`) describe the two actors of a stream. Streams add no event type.
 - Limits: a stream has one flow (see the decisions above), and the pump holds the whole `Source` in memory. A lazy source, for example a socket, is a later `Source` variant through the same `Upstream` and `Downstream` protocol.

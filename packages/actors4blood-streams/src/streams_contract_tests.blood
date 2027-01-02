@@ -8,13 +8,13 @@ priv fn idle_handle(move n: u64, move _m: Upstream) -> Result<actors4blood.Next<
 
 priv fn idle_dead(move _m: Upstream) -> () { }
 
-priv fn pump_spec() -> actors4blood.ActorSpec<u64, Upstream> {
+priv fn pump_spec_idle() -> actors4blood.ActorSpec<u64, Upstream> {
     actors4blood.ActorSpec.new("pump", idle_init, idle_handle, idle_dead)
 }
 
 priv fn roster(mut r: actors4blood.Roster) -> () {
     Stream.enlist<u64, u64>(mut r, "numbers")
-    r.add("pump", { a => a.run(pump_spec()) })
+    r.add("pump", { a => a.run(pump_spec_idle()) })
 }
 
 priv fn on_system(check: (mut actors4blood.System) -> bool) -> bool needs { std.tasks.Tasks, actors4blood.EventSink } {
@@ -64,7 +64,7 @@ priv fn unknown_name_is_pending(mut sys: actors4blood.System) -> bool
 }
 
 priv fn running(mut sys: actors4blood.System) -> Option<Running> needs { actors4blood.EventSink } {
-    match try actors4blood.System.spawn(mut sys, pump_spec()) {
+    match try actors4blood.System.spawn(mut sys, pump_spec_idle()) {
         .Ok(pump) => .Some(Running { pump, token: 0, report: std.sync.Channel.unbounded<StreamReport>() }),
         .Err(_) => .None,
     }
@@ -108,27 +108,27 @@ test "contract STR-3: run refuses a name that Stream.enlist did not add and give
     }
 }
 
-test "contract STR-4: the pump sends no element without demand [pending]" {
+test "contract STR-4: the pump sends no element without demand, and no more than the demand" {
     provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } {
-        assert on_system(run_is_pending)
+        assert with_pump([1, 2, 3, 4, 5, 6], StreamConfig { capacity: 3 }, follows_demand)
     }
 }
 
-test "contract STR-5: the buffer holds at most capacity elements and a send never finds it full [pending]" {
+test "contract STR-5: the buffer holds at most capacity elements and a send never finds it full" {
     provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } {
-        assert on_system(run_is_pending)
+        assert on_subscriber(StreamConfig { capacity: 2 }, stays_in_buffer)
     }
 }
 
-test "contract STR-6: a refused element goes back to the pump and then to the release function [pending]" {
+test "contract STR-6: a refused element stays with the pump and goes out again with the next demand" {
     provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } {
-        assert on_system(run_is_pending)
+        assert on_subscriber(StreamConfig { capacity: 2 }, refused_stays_with_pump)
     }
 }
 
-test "contract STR-7: the sink handles the elements in source order [pending]" {
+test "contract STR-7: the subscriber gets the elements in source order, and Complete last" {
     provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } {
-        assert on_system(run_is_pending)
+        assert with_pump([1, 2, 3], StreamConfig { capacity: 5 }, completes_in_order)
     }
 }
 
