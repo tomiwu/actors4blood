@@ -1,41 +1,160 @@
 namespace actors4blood_streams
 
+priv const CANCEL_WAIT_MS: u64 = 5000
+
 @derive(Copy, Eq, Show)
 pub struct StreamReport { total: u64, delivered: u64, filtered: u64, released: u64 }
 
-pub struct NotStarted<A, B> { source: Source<A>, sink: Sink<B>, error: StreamError }
+pub struct NotStarted<A, S, K> { source: Source<A>, stage: S, sink: K, error: StreamError }
 
 pub linear struct Running {
     priv pump: actors4blood.Ref<Upstream>,
     priv token: u64,
-    priv report: std.sync.Channel<StreamReport>,
+    priv tap: u64,
+    priv report: std.sync.Channel<Result<StreamReport, StreamError>>,
 }
 
 pub linear enum Waited { Done { report: StreamReport }, Pending { running: Running } }
 
-pub fn Stream.enlist<A: std.Portable + std.Storable, B: std.Portable + std.Storable>(
-    mut r: actors4blood.Roster, name: str,
-) -> () {
+pub fn Stream.enlist<
+    A: std.Portable + std.Storable, B: std.Portable + std.Storable,
+    S: Stage<A, B> + std.Portable + std.Storable, K: Sink<B> + std.Portable + std.Storable,
+>(mut r: actors4blood.Roster, name: str) -> () {
+    r.add("${name}.pump", run_pump<A, B, S>)
+    r.add("${name}.sink", run_sink<B, K>)
 }
 
-pub fn Stream.run<A: std.Portable + std.Storable, B: std.Portable + std.Storable>(
-    mut sys: actors4blood.System, name: str, move source: Source<A>, move flow: Flow<A, B>, move sink: Sink<B>,
-    config: StreamConfig,
-) -> Result<Running, NotStarted<A, B>> needs { actors4blood.EventSink } {
-    .Err(NotStarted { source, sink, error: .NotImplemented })
+priv fn moor<
+    A: std.Portable + std.Storable, B: std.Portable + std.Storable,
+    S: Stage<A, B> + std.Portable + std.Storable, K: Sink<B> + std.Portable + std.Storable,
+>(mut sys: actors4blood.System, name: str, config: StreamConfig, pump_cell: u64, sink_cell: u64)
+    -> Option<(actors4blood.Ref<Upstream>, actors4blood.Ref<Downstream<B>>)> needs { actors4blood.EventSink } {
+    let .Some(sink) = (try spawn_sink<B, K>(mut sys, name, sink_cell, config)).ok() else { return .None }
+    match (try spawn_pump<A, B, S>(mut sys, name, pump_cell, config)).ok() {
+        .Some(pump) => .Some((pump, sink)),
+        .None => {
+            let _ = actors4blood.Ref.try_tell(sink, Downstream.Cancelled { filtered: 0 })
+            .None
+        },
+    }
 }
 
-priv fn release_running(move r: Running) -> () {
-    let Running { pump: _, token: _, report } = move r
+priv fn launch<
+    A: std.Portable + std.Storable, B: std.Portable + std.Storable,
+    S: Stage<A, B> + std.Portable + std.Storable, K: Sink<B> + std.Portable + std.Storable,
+>(
+    pump: actors4blood.Ref<Upstream>, sub: actors4blood.Ref<Downstream<B>>, cells: (u64, u64), tap: u64,
+    move report: std.sync.Channel<Result<StreamReport, StreamError>>,
+    move source: Source<A>, move stage: S, move sink: K, config: StreamConfig,
+) -> Running {
+    let token = std.hot.box_new<bool>(false)
+    let total = source.items.len()
+    fill(cells.0, pump_of(move source, sub, move stage))
+    fill(cells.1, Landing { sink, pump, token, tap, total, delivered: 0 })
+    let _ = actors4blood.Ref.try_tell(pump, Upstream.Demand { n: config.capacity })
+    Running { pump, token, tap, report }
+}
+
+priv fn refused<A, S, K>(
+    move source: Source<A>, move stage: S, move sink: K, error: StreamError,
+) -> Result<Running, NotStarted<A, S, K>> {
+    .Err(NotStarted { source, stage, sink, error })
+}
+
+priv fn open_tap(report: std.sync.Channel<Result<StreamReport, StreamError>>) -> Option<u64> {
+    match move std.hot.try_box_new_shared<std.sync.Sink<Result<StreamReport, StreamError>>>(report.sink()) {
+        .Ok(tap) => .Some(tap),
+        .Err(sink) => {
+            std.sync.Sink.release(move sink)
+            .None
+        },
+    }
+}
+
+priv fn start<
+    A: std.Portable + std.Storable, B: std.Portable + std.Storable,
+    S: Stage<A, B> + std.Portable + std.Storable, K: Sink<B> + std.Portable + std.Storable,
+>(
+    mut sys: actors4blood.System, name: str, move source: Source<A>, move stage: S, move sink: K, config: StreamConfig,
+    tap: u64, move report: std.sync.Channel<Result<StreamReport, StreamError>>,
+) -> Result<Running, NotStarted<A, S, K>> needs { actors4blood.EventSink } {
+    let cells = (hold_cell<Pump<A, B, S>>(), hold_cell<Landing<K>>())
+    match moor<A, B, S, K>(mut sys, name, config, cells.0, cells.1) {
+        .Some((pump, sub)) => .Ok(launch<A, B, S, K>(pump, sub, cells, tap, move report, move source, move stage, move sink, config)),
+        .None => {
+            free_cell<Pump<A, B, S>>(cells.0)
+            free_cell<Landing<K>>(cells.1)
+            free_tap(tap)
+            std.sync.Channel.release(move report)
+            refused(move source, move stage, move sink, .SpawnFailed)
+        },
+    }
+}
+
+pub fn Stream.run<
+    A: std.Portable + std.Storable, B: std.Portable + std.Storable,
+    S: Stage<A, B> + std.Portable + std.Storable, K: Sink<B> + std.Portable + std.Storable,
+>(
+    mut sys: actors4blood.System, name: str, move source: Source<A>, move stage: S, move sink: K, config: StreamConfig,
+) -> Result<Running, NotStarted<A, S, K>> needs { actors4blood.EventSink } {
+    if config.capacity == 0 { return refused(move source, move stage, move sink, .ZeroCapacity) }
+    let report = std.sync.Channel.unbounded<Result<StreamReport, StreamError>>()
+    match open_tap(report) {
+        .Some(tap) => start<A, B, S, K>(mut sys, name, move source, move stage, move sink, config, tap, move report),
+        .None => {
+            std.sync.Channel.release(move report)
+            refused(move source, move stage, move sink, .SpawnFailed)
+        },
+    }
+}
+
+priv fn nanos(ms: u64) -> u64 { ms.saturating_mul(1000000) }
+
+priv fn free_tap(tap: u64) -> () {
+    let key = std.hot.box_key<std.sync.Sink<Result<StreamReport, StreamError>>>()
+    match move std.hot.try_box_lease<std.sync.Sink<Result<StreamReport, StreamError>>>(tap, key) {
+        .Claimed(claimed) => {
+            let (lease, sink) = move claimed
+            std.hot.box_retire(move lease)
+            std.sync.Sink.release(move sink)
+        },
+        .Busy | .Invalid => (),
+    }
+}
+
+priv fn finished(move r: Running, move end: Result<StreamReport, StreamError>) -> Result<Waited, StreamError> {
+    let Running { pump: _, token, tap, report } = move r
+    free_tap(tap)
+    std.hot.box_drop<bool>(token)
     std.sync.Channel.release(move report)
+    end.map({ move report => Waited.Done { report } })
 }
 
 pub fn Running.wait(move r: Running, timeout_ms: u64) -> Result<Waited, StreamError> needs { std.tasks.Tasks } {
-    release_running(move r)
-    .Err(.NotImplemented)
+    match r.report.recv_timeout(nanos(timeout_ms)) {
+        .Ok(end) => finished(move r, move end),
+        .Err(_) => .Ok(.Pending { running: r }),
+    }
+}
+
+priv fn signal_cancel(r: Running) -> () {
+    let _ = std.hot.try_with_box_mut<bool, ()>(r.token, { t => t = true })
+    let _ = actors4blood.Ref.try_tell(r.pump, Upstream.Cancel)
+}
+
+priv fn abandon(move r: Running) -> () {
+    let Running { pump: _, token: _, tap: _, report } = move r
+    std.sync.Channel.release(move report)
 }
 
 pub fn Running.cancel(move r: Running) -> Result<StreamReport, StreamError> needs { std.tasks.Tasks } {
-    release_running(move r)
-    .Err(.NotImplemented)
+    signal_cancel(r)
+    match Running.wait(move r, CANCEL_WAIT_MS) {
+        .Ok(.Done { report }) => .Ok(report),
+        .Ok(.Pending { running }) => {
+            abandon(move running)
+            .Err(.Timeout)
+        },
+        .Err(error) => .Err(error),
+    }
 }

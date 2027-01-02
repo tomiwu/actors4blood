@@ -1,0 +1,40 @@
+namespace actors4blood_streams
+
+priv struct Hold<P: std.Storable> { cell: u64, live: Option<P> }
+
+priv fn hold_cell<P: std.Storable>() -> u64 { std.hot.box_new<Option<P>>(.None) }
+
+priv fn fill<P: std.Storable>(cell: u64, move p: P) -> () {
+    let _ = std.hot.box_take<Option<P>>(cell)
+    std.hot.box_put<Option<P>>(cell, .Some(p))
+}
+
+priv fn free_cell<P: std.Storable>(cell: u64) -> () { let _ = std.hot.try_box_drop<Option<P>>(cell) }
+
+priv fn loaded<P: std.Storable>(move h: Hold<P>) -> Option<P> {
+    match move h.live {
+        .Some(p) => .Some(p),
+        .None => match std.hot.try_box_into_inner<Option<P>>(h.cell) { .Some(stored) => stored, .None => .None },
+    }
+}
+
+priv fn kept<P: std.Storable>(cell: u64, move next: actors4blood.Next<P>) -> actors4blood.Next<Hold<P>> {
+    match move next {
+        .Continue { state } => .Continue { state: Hold { cell, live: .Some(state) } },
+        .Stop => .Stop,
+    }
+}
+
+priv fn hold_step<P: std.Storable, M>(
+    move h: Hold<P>, move m: M, step: fn(move P, move M) -> actors4blood.Next<P>,
+) -> Result<actors4blood.Next<Hold<P>>, actors4blood.ActorError> {
+    let cell = h.cell
+    .Ok(match loaded(move h) {
+        .Some(p) => kept(cell, step(move p, move m)),
+        .None => .Stop,
+    })
+}
+
+priv fn no_hold<P: std.Storable>() -> Result<Hold<P>, actors4blood.ActorError> {
+    .Err(actors4blood.ActorError { reason: "a stage gets its state from spawn_with" })
+}

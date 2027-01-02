@@ -18,7 +18,7 @@ priv fn subscriber_spec(config: StreamConfig) -> actors4blood.ActorSpec<u64, Dow
 priv fn run_subscriber(a: actors4blood.Activation) -> actors4blood.Outcome { a.run(subscriber_spec(StreamConfig.standard())) }
 
 priv fn test_roster(mut r: actors4blood.Roster) -> () {
-    enlist_pump<u64, u64, Identity>(mut r, "numbers")
+    Stream.enlist<u64, u64, Identity, Collect<u64>>(mut r, "numbers")
     r.add("subscriber", run_subscriber)
 }
 
@@ -44,9 +44,17 @@ priv fn on_subscriber(config: StreamConfig, check: (mut actors4blood.System, act
     passed
 }
 
+priv fn spawned(mut sys: actors4blood.System, move p: Pump<u64, u64, Identity>, config: StreamConfig)
+    -> Option<actors4blood.Ref<Upstream>> needs { actors4blood.EventSink } {
+    let cell = hold_cell<Pump<u64, u64, Identity>>()
+    let pump = (try spawn_pump<u64, u64, Identity>(mut sys, "numbers", cell, config)).ok()
+    if pump is .Some(_) { fill(cell, move p) }
+    pump
+}
+
 priv fn started(mut sys: actors4blood.System, sub: actors4blood.Ref<Downstream<u64>>, items: Vec<u64>, config: StreamConfig)
     -> Option<actors4blood.Ref<Upstream>> needs { actors4blood.EventSink } {
-    (try spawn_pump<u64, u64, Identity>(mut sys, "numbers", pump_of(Source { items: items.clone() }, sub, Identity { }), config)).ok()
+    spawned(mut sys, pump_of(Source { items: items.clone() }, sub, Identity { }), config)
 }
 
 priv fn grant(mut sys: actors4blood.System, pump: actors4blood.Ref<Upstream>, n: u64) -> bool {
@@ -96,12 +104,12 @@ priv fn refused_stays_with_pump(mut sys: actors4blood.System, sub: actors4blood.
 priv fn completes_in_order(mut sys: actors4blood.System, pump: actors4blood.Ref<Upstream>, tape: u64) -> bool {
     grant(mut sys, pump, 5) && tape_is(tape, [
         Downstream.Element { value: 1 }, Downstream.Element { value: 2 }, Downstream.Element { value: 3 },
-        Downstream.Complete,
+        Downstream.Complete { filtered: 0 },
     ])
 }
 
 priv fn empty_source_completes(mut sys: actors4blood.System, pump: actors4blood.Ref<Upstream>, tape: u64) -> bool {
-    grant(mut sys, pump, 1) && tape_is(tape, [Downstream.Complete]) &&
+    grant(mut sys, pump, 1) && tape_is(tape, [Downstream.Complete { filtered: 0 }]) &&
         actors4blood.Ref.try_tell(pump, Upstream.Demand { n: 1 }).is_err()
 }
 
@@ -114,7 +122,7 @@ test "a source without elements completes at the first demand and stops the pump
 priv fn retry_complete(mut sys: actors4blood.System, move state: Pump<u64, u64, Identity>, tape: u64) -> bool {
     actors4blood.System.run_ready(mut sys) is .Some(_) && tape_is(tape, elements([1, 2])) &&
         on_demand(move state, 1) is .Stop && actors4blood.System.run_ready(mut sys) is .Some(_) &&
-        tape_is(tape, [Downstream.Element { value: 1 }, Downstream.Element { value: 2 }, Downstream.Complete])
+        tape_is(tape, [Downstream.Element { value: 1 }, Downstream.Element { value: 2 }, Downstream.Complete { filtered: 0 }])
 }
 
 priv fn refused_complete_is_retried(
@@ -124,10 +132,6 @@ priv fn refused_complete_is_retried(
         .Continue { state } => state.rest.is_empty() && retry_complete(mut sys, move state, tape),
         .Stop => false,
     }
-}
-
-priv fn ignores_cancel(mut sys: actors4blood.System, pump: actors4blood.Ref<Upstream>, tape: u64) -> bool {
-    actors4blood.Ref.try_tell(pump, Upstream.Cancel).is_ok() && grant(mut sys, pump, 1) && tape_is(tape, elements([1]))
 }
 
 priv fn spawned_full_buffer(mut sys: actors4blood.System, pump: actors4blood.Ref<Upstream>, tape: u64) -> bool {
@@ -150,12 +154,6 @@ priv fn full_error(mut _sys: actors4blood.System, sub: actors4blood.Ref<Downstre
 test "a Complete that the full buffer refuses stays to send and the pump keeps running" {
     provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } {
         assert on_subscriber(StreamConfig { capacity: 1 }, refused_complete_is_retried)
-    }
-}
-
-test "a pump ignores Cancel until the cancel path exists" {
-    provide { std.tasks.Tasks.Deterministic, actors4blood.EventSink.Discard } {
-        assert with_pump([1, 2], StreamConfig { capacity: 2 }, ignores_cancel)
     }
 }
 

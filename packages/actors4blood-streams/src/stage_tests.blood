@@ -51,7 +51,7 @@ priv fn maps_in_order(
     let next = on_demand(stage_pump(sub, [1, 2, 3], .Double, released), 5)
     ran_to_end(mut sys, move next) && tape_is(tape, [
         Downstream.Element { value: 2 }, Downstream.Element { value: 4 }, Downstream.Element { value: 6 },
-        Downstream.Complete,
+        Downstream.Complete { filtered: 0 },
     ])
 }
 
@@ -61,7 +61,7 @@ priv fn filters_in_order(
     let next = on_demand(stage_pump(sub, [1, 2, 3, 4, 5, 6], .Odd, released), 5)
     ran_to_end(mut sys, move next) && tape_is(tape, [
         Downstream.Element { value: 1 }, Downstream.Element { value: 3 }, Downstream.Element { value: 5 },
-        Downstream.Complete,
+        Downstream.Complete { filtered: 3 },
     ]) && released_is(released, [])
 }
 
@@ -93,7 +93,7 @@ priv fn fails_and_releases(
 ) -> bool {
     let next = on_demand(stage_pump(sub, [1, 2, 3, 4, 5], .FailAtThree, released), 10)
     ran_to_end(mut sys, move next) && tape_is(tape, [
-        Downstream.Element { value: 1 }, Downstream.Element { value: 2 }, Downstream.Failed { error: .StageFailed },
+        Downstream.Element { value: 1 }, Downstream.Element { value: 2 }, Downstream.Failed { error: .StageFailed, filtered: 0 },
     ]) && released_is(released, [4, 5])
 }
 
@@ -101,7 +101,7 @@ priv fn failed_sends_nothing_more(
     mut sys: actors4blood.System, sub: actors4blood.Ref<Downstream<u64>>, tape: u64, released: u64,
 ) -> bool {
     let next = on_demand(stage_pump(sub, [3, 1, 2], .FailAtThree, released), 1)
-    ran_to_end(mut sys, move next) && tape_is(tape, [Downstream.Failed { error: .StageFailed }]) &&
+    ran_to_end(mut sys, move next) && tape_is(tape, [Downstream.Failed { error: .StageFailed, filtered: 0 }]) &&
         released_is(released, [1, 2])
 }
 
@@ -125,7 +125,7 @@ priv fn retry_failed(
         on_demand(move state, 1) is .Stop && actors4blood.System.run_ready(mut sys) is .Some(_) &&
         tape_is(tape, [
             Downstream.Element { value: 1 }, Downstream.Element { value: 2 },
-            Downstream.Failed { error: .StageFailed },
+            Downstream.Failed { error: .StageFailed, filtered: 0 },
         ]) && released_is(released, [])
 }
 
